@@ -196,6 +196,17 @@ class PublishedCheckpointTests(unittest.TestCase):
         self.assertGreater(np.mean(best[scored] == truth[kept][scored]), 0.85)
         self.assertTrue(np.all((confidence > 0) & (confidence <= 1.001)))
 
+    def test_half_precision_keeps_distant_coordinates(self):
+        provider = waffleiron.WaffleIronSemanticProvider(CHECKPOINT)
+        if provider.execution_device == "cpu":
+            self.skipTest("the CPU runs in full precision")
+        points = np.load(SCENE / "40.xyzi.npy")
+        far = np.hypot(points[:, 0], points[:, 1]) > 40
+        half, _ = provider.infer_raw(points[far])
+        exact = waffleiron.WaffleIronSemanticProvider(CHECKPOINT, device="cpu")
+        full, _ = exact.infer_raw(points[far])
+        self.assertGreater(np.mean(half == full), 0.995)
+
 
 if __name__ == "__main__":
     unittest.main()

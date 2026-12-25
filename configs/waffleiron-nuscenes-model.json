@@ -1,0 +1,19 @@
+{
+  "name": "WaffleIron WI-48-384, nuScenes",
+  "publisher": "valeo.ai",
+  "release": "v0.2.0",
+  "member_limit_bytes": 67108864,
+  "license": "Apache-2.0, https://github.com/valeoai/WaffleIron/blob/master/LICENSE",
+  "url": "https://github.com/valeoai/WaffleIron/releases/download/v0.2.0/waffleiron_nuscenes.tar.gz",
+  "sha256": "183879ccd0f07b277b0929b9aea961ce6ad9bf5fa5e42f0bb4b0a1043cc3f637",
+  "size_bytes": 56541473,
+  "model": "waffleiron-nuscenes/ckpt_last.pth",
+  "files": {
+    "waffleiron-nuscenes/ckpt_last.pth": "3433cb757ae3a9f76bbefc85d34c600332263983f0323eecf4e6bb9be6d7b59f"
+  },
+  "members": {
+    "waffleiron-nuscenes/ckpt_last.pth": "pretrained_models/WaffleIron-48-384__nuscenes/ckpt_last.pth"
+  },
+  "published_accuracy": "77.6% mIoU on nuScenes validation",
+  "training_note": "Trained on nuScenes (32-beam Velodyne), not on PandaSet."
+}
