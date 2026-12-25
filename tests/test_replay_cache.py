@@ -422,6 +422,41 @@ class AutoReplayTests(unittest.TestCase):
         prepare.assert_called_once()
         runtime.close()
 
+    def test_frames_are_shown_while_building_but_never_over_playback(self):
+        config = make_config()
+        runtime = ProductRuntime(Path.cwd())
+        runtime.config = config
+        runtime.session = mock.Mock()
+        runtime.session.status.return_value = {"frames": 2}
+        runtime._auto_replay_config = config
+        path = Path("/cache/new.veyra-replay")
+        published = []
+
+        def build(*args):
+            present = args[-1]
+            present({"type": "visualization", "index": 0, "generation": 99}, b"a")
+            runtime.state = "running"
+            present({"type": "visualization", "index": 1, "generation": 99}, b"b")
+            return path
+
+        with (
+            mock.patch("runtime.auto_replay.cache_path", return_value=path),
+            mock.patch("runtime.auto_replay.ready_cache", return_value=None),
+            mock.patch("runtime.auto_replay.prepare", side_effect=build),
+            mock.patch.object(
+                runtime.outbox,
+                "publish",
+                side_effect=lambda metadata, payload=b"": published.append(metadata),
+            ),
+        ):
+            runtime._prepare_auto_replay()
+            runtime._auto_replay_thread.join(timeout=2)
+        frames = [item for item in published if item["type"] == "visualization"]
+        self.assertEqual([frame["index"] for frame in frames], [0])
+        self.assertTrue(frames[0]["building"])
+        self.assertEqual(frames[0]["generation"], runtime.generation)
+        runtime.close()
+
     def test_preparation_records_each_real_frame_and_publishes_complete_cache(self):
         config = make_config()
         frame = {
@@ -444,7 +479,7 @@ class AutoReplayTests(unittest.TestCase):
                     ({"type": "visualization", "index": 0}, b"first"),
                     ({"type": "visualization", "index": 1}, b"second"),
                 ]
-                progress = []
+                progress, shown = [], []
                 result = prepare(
                     config,
                     Path.cwd(),
@@ -452,8 +487,13 @@ class AutoReplayTests(unittest.TestCase):
                     path,
                     lambda done, total: progress.append((done, total)),
                     lambda: False,
+                    lambda metadata, payload: shown.append((metadata, payload)),
                 )
                 self.assertEqual(result, path)
+                self.assertEqual(
+                    [payload for _, payload in shown], [b"first", b"second"]
+                )
+                self.assertIn("recorded_telemetry", shown[0][0])
                 self.assertEqual(progress, [(1, 2), (2, 2)])
                 self.assertEqual(builder.session.frame_payload.call_count, 2)
                 builder.close.assert_called_once()

@@ -111,6 +111,12 @@ impl RuntimeSupervisor {
             command.env("PYTHONPATH", &self.repo);
             command.env("PYTHONDONTWRITEBYTECODE", "1");
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         let mut child = command.spawn().map_err(|error| {
             SupervisorError::Process(format!("failed to start {}: {error}", python.display()))
         })?;
@@ -510,7 +516,7 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::io::Cursor;
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn rejects_truncated_header() {
@@ -551,7 +557,11 @@ mod tests {
     fn prefers_the_packaged_python_runtime() {
         let root =
             std::env::temp_dir().join(format!("veyra-supervisor-test-{}", std::process::id()));
-        let executable = root.join("python/bin/python3");
+        let executable = root.join(if cfg!(windows) {
+            "python/python.exe"
+        } else {
+            "python/bin/python3"
+        });
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::write(&executable, b"python").unwrap();
 
@@ -608,9 +618,10 @@ mod tests {
             .to_path_buf()
     }
 
+    #[cfg(unix)]
     fn wait_while_running(supervisor: &RuntimeSupervisor, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        while supervisor.is_running() && Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + timeout;
+        while supervisor.is_running() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
         }
         !supervisor.is_running()

@@ -1,0 +1,19 @@
+{
+  "name": "WaffleIron WI-48-256, SemanticKITTI",
+  "publisher": "valeo.ai",
+  "release": "v0.2.0",
+  "member_limit_bytes": 67108864,
+  "license": "Apache-2.0, https://github.com/valeoai/WaffleIron/blob/master/LICENSE",
+  "url": "https://github.com/valeoai/WaffleIron/releases/download/v0.2.0/waffleiron_kitti.tar.gz",
+  "sha256": "fcc085b4b23fa3051adce5a99fe624cc1dccfa0b8d364421492285a132a4d433",
+  "size_bytes": 25631400,
+  "model": "waffleiron-kitti/ckpt_last.pth",
+  "files": {
+    "waffleiron-kitti/ckpt_last.pth": "42515b130476fc940c39b3349f4a749a5fa209897fa50842d33a2e9c8a76df73"
+  },
+  "members": {
+    "waffleiron-kitti/ckpt_last.pth": "pretrained_models/WaffleIron-48-256__kitti/ckpt_last.pth"
+  },
+  "published_accuracy": "68.0% mIoU on SemanticKITTI validation",
+  "training_note": "Trained on SemanticKITTI (64-beam Velodyne), not on PandaSet."
+}

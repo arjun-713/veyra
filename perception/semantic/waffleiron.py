@@ -15,6 +15,7 @@ latitude 37.6. Accuracy on those scenes is not a held-out result; see
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,19 +85,60 @@ HELD_OUT_SEQUENCES = frozenset(
     ]
 )
 
+CHECKPOINT = "scalr-plus-panda64/ckpt_last.pth"
+
+
+def installed_checkpoint() -> Path:
+    """Where ``scripts/fetch_semantic_model.py`` puts the weights.
+
+    The repository copy wins; otherwise the user's cache, the only writable
+    place for a packaged app. The path may not exist.
+    """
+    local = Path(__file__).resolve().parents[2] / "data/cache/models" / CHECKPOINT
+    cached = Path.home() / ".cache/veyra/models" / CHECKPOINT
+    return local if local.is_file() else cached
+
+
 INTENSITY_MEAN, INTENSITY_STD = 18.23640649, 25.86983417
 # The network was trained 1.6 m above the published pose; Veyra's converted
 # frames sit at the estimated beam origin instead.
 Z_SHIFT_M = PANDAR64_ORIGIN_OFFSET_M - 1.6
-VOXEL_M = 0.1
+# Points closer than this count as one. 0.1 m is what the network was trained
+# with; more is faster and coarser (docs/perception-terrain-temporal.md).
+POINT_SPACING_M = 0.1
+POINT_SPACING_LIMITS_M = (0.05, 0.5)
 NEIGHBOURS = 16
-CHANNELS, DEPTH = 768, 48
+DEPTH = 48
 CHUNK = 4096
-FOV_MIN = np.array([-128.0, -128.0, -8.0])
-FOV_MAX = np.array([128.0, 128.0, 8.0])
-# (first axis, second axis, rows, columns) of each projection plane, cycled
-# over the layers.
-PLANES = ((0, 1, 512, 512), (0, 2, 512, 32), (1, 2, 512, 32))
+
+
+@dataclass(frozen=True)
+class Design:
+    """One published WaffleIron: its size, input frame and classes."""
+
+    channels: int
+    class_to_veyra: tuple[int, ...]
+    fov_min: tuple[float, float, float]
+    fov_max: tuple[float, float, float]
+    # (first axis, second axis, rows, columns) of each projection plane, cycled
+    # over the layers.
+    planes: tuple[tuple[int, int, int, int], ...]
+    # Intensity becomes (value - mean) / std; heights move up by z_shift_m.
+    intensity: tuple[float, float]
+    z_shift_m: float
+    # The first WaffleIrons used batch norms and ReLU, and none before the head.
+    original: bool = False
+
+
+SCALR_PLUS = Design(
+    channels=768,
+    class_to_veyra=tuple(int(value) for value in CLASS_TO_VEYRA),
+    fov_min=(-128.0, -128.0, -8.0),
+    fov_max=(128.0, 128.0, 8.0),
+    planes=((0, 1, 512, 512), (0, 2, 512, 32), (1, 2, 512, 32)),
+    intensity=(INTENSITY_MEAN, INTENSITY_STD),
+    z_shift_m=Z_SHIFT_M,
+)
 
 
 # torch's generic indexing dominates the network's time on Apple GPUs. These two
@@ -167,40 +209,46 @@ def sparse_plane(index: np.ndarray, rows: int, columns: int):
     return cell, count, stencil1, reached_at[wanted]
 
 
-def prepare(points: np.ndarray):
+def prepare(
+    points: np.ndarray,
+    spacing_m: float = POINT_SPACING_M,
+    design: Design = SCALR_PLUS,
+):
     """Return ``(features, neighbours, planes, upsample)`` for sensor-frame XYZI.
 
     ``upsample`` gives, for every input point, the network point nearest to it.
     """
     xyz = points[:, :3].astype(np.float64)
-    xyz[:, 2] += Z_SHIFT_M
-    voxels = ((xyz - xyz.min(axis=0)) / VOXEL_M).astype(np.int64)
+    xyz[:, 2] += design.z_shift_m
+    low, high = np.array(design.fov_min), np.array(design.fov_max)
+    voxels = ((xyz - xyz.min(axis=0)) / spacing_m).astype(np.int64)
     # Sorts exactly as np.unique(axis=0) does, several times faster.
     span = voxels.max(axis=0) + 1
     keys = (voxels[:, 0] * span[1] + voxels[:, 1]) * span[2] + voxels[:, 2]
     _, kept = np.unique(keys, return_index=True)
-    kept = kept[
-        ((xyz[kept] > FOV_MIN + 1e-4) & (xyz[kept] < FOV_MAX - 1e-4)).all(axis=1)
-    ]
+    kept = kept[((xyz[kept] > low + 1e-4) & (xyz[kept] < high - 1e-4)).all(axis=1)]
     if len(kept) <= NEIGHBOURS:
         return None
     sites = xyz[kept]
     tree = cKDTree(sites)
     _, neighbours = tree.query(sites, k=NEIGHBOURS + 1, workers=-1)
     _, upsample = tree.query(xyz, k=1, workers=-1)
-    intensity = (points[kept, 3] - INTENSITY_MEAN) / INTENSITY_STD
+    intensity = (points[kept, 3] - design.intensity[0]) / design.intensity[1]
     features = np.column_stack([intensity, sites, np.linalg.norm(sites, axis=1)])
     planes = []
-    for first, second, rows, columns in PLANES:
+    for first, second, rows, columns in design.planes:
         axes = [first, second]
-        cell = (FOV_MAX[axes] - FOV_MIN[axes]) / (rows, columns)
-        index = ((sites[:, axes] - FOV_MIN[axes]) / cell).astype(np.int64)
+        cell = (high[axes] - low[axes]) / (rows, columns)
+        index = ((sites[:, axes] - low[axes]) / cell).astype(np.int64)
         planes.append(sparse_plane(index[:, 0] * columns + index[:, 1], rows, columns))
     return features.astype(np.float32), neighbours[:, 1:], planes, upsample
 
 
-def _build_network(torch):
+def _build_network(torch, design: Design = SCALR_PLUS):
     nn = torch.nn
+    channels = design.channels
+    norm = nn.BatchNorm1d if design.original else nn.LayerNorm
+    activate = nn.functional.relu if design.original else nn.functional.gelu
 
     class Block(nn.Module):
         """One spatial mix on a 2D plane followed by one channel mix."""
@@ -209,47 +257,47 @@ def _build_network(torch):
 
         def __init__(self) -> None:
             super().__init__()
-            self.spatial_norm = nn.LayerNorm(CHANNELS)
-            self.conv1 = nn.Conv2d(CHANNELS, CHANNELS, 3, padding=1, groups=CHANNELS)
-            self.conv2 = nn.Conv2d(CHANNELS, CHANNELS, 3, padding=1, groups=CHANNELS)
-            self.spatial_scale = nn.Parameter(torch.empty(CHANNELS))
-            self.channel_norm = nn.LayerNorm(CHANNELS)
-            self.linear1 = nn.Linear(CHANNELS, CHANNELS)
-            self.linear2 = nn.Linear(CHANNELS, CHANNELS)
-            self.channel_scale = nn.Parameter(torch.empty(CHANNELS))
+            self.spatial_norm = norm(channels)
+            self.conv1 = nn.Conv2d(channels, channels, 3, padding=1, groups=channels)
+            self.conv2 = nn.Conv2d(channels, channels, 3, padding=1, groups=channels)
+            self.spatial_scale = nn.Parameter(torch.empty(channels))
+            self.channel_norm = norm(channels)
+            self.linear1 = nn.Linear(channels, channels)
+            self.linear2 = nn.Linear(channels, channels)
+            self.channel_scale = nn.Parameter(torch.empty(channels))
 
         def cell_mean(self, tokens, plane):
             if self.metal is None:
-                grid = tokens.new_zeros(plane.cells, CHANNELS)
+                grid = tokens.new_zeros(plane.cells, channels)
                 return grid.index_add_(0, plane.cell, tokens * plane.share)
-            grid = tokens.new_empty(plane.cells, CHANNELS)
+            grid = tokens.new_empty(plane.cells, channels)
             self.metal.cell_mean(
                 grid,
                 tokens.contiguous(),
                 plane.order,
                 plane.start,
-                CHANNELS,
-                threads=(CHANNELS, plane.cells),
+                channels,
+                threads=(channels, plane.cells),
             )
             return grid
 
         def convolve(self, conv, values, stencil):
             if self.metal is not None:
-                result = values.new_empty(len(stencil), CHANNELS)
+                result = values.new_empty(len(stencil), channels)
                 self.metal.stencil(
                     result,
                     values,
                     stencil,
                     conv.weight,
                     conv.bias,
-                    CHANNELS,
+                    channels,
                     len(values),
-                    threads=(CHANNELS, len(stencil)),
+                    threads=(channels, len(stencil)),
                 )
                 return result
             values = nn.functional.pad(values, (0, 0, 0, 1))  # the zero cell
-            weights = conv.weight.reshape(CHANNELS, 9)
-            total = conv.bias.expand(len(stencil), CHANNELS)
+            weights = conv.weight.reshape(channels, 9)
+            total = conv.bias.expand(len(stencil), channels)
             for step in range(9):
                 near = values.index_select(0, stencil[:, step])
                 total = total.addcmul(near, weights[:, step])
@@ -257,32 +305,33 @@ def _build_network(torch):
 
         def forward(self, tokens, plane):
             grid = self.cell_mean(self.spatial_norm(tokens), plane)
-            grid = nn.functional.gelu(self.convolve(self.conv1, grid, plane.stencil1))
+            grid = activate(self.convolve(self.conv1, grid, plane.stencil1))
             grid = self.convolve(self.conv2, grid, plane.stencil2)
             tokens = tokens + grid.index_select(0, plane.cell) * self.spatial_scale
-            mixed = self.linear2(
-                nn.functional.gelu(self.linear1(self.channel_norm(tokens)))
-            )
+            mixed = self.linear2(activate(self.linear1(self.channel_norm(tokens))))
             return tokens + mixed * self.channel_scale
 
     class WaffleIron(nn.Module):
         def __init__(self) -> None:
             super().__init__()
             self.input_norm = nn.BatchNorm1d(5)
-            self.point = nn.Linear(5, CHANNELS)
+            self.point = nn.Linear(5, channels)
             self.neighbour_norm1 = nn.BatchNorm1d(5)
-            self.neighbour1 = nn.Linear(5, CHANNELS, bias=False)
-            self.neighbour_norm2 = nn.BatchNorm1d(CHANNELS)
-            self.neighbour2 = nn.Linear(CHANNELS, CHANNELS, bias=False)
-            self.merge = nn.Linear(2 * CHANNELS, CHANNELS)
+            self.neighbour1 = nn.Linear(5, channels, bias=False)
+            self.neighbour_norm2 = nn.BatchNorm1d(channels)
+            self.neighbour2 = nn.Linear(channels, channels, bias=False)
+            self.merge = nn.Linear(2 * channels, channels)
             self.blocks = nn.ModuleList(Block() for _ in range(DEPTH))
-            self.head_norm = nn.BatchNorm1d(CHANNELS)
-            self.head = nn.Linear(CHANNELS, len(CLASS_NAMES))
+            self.head_norm = (
+                nn.Identity() if design.original else nn.BatchNorm1d(channels)
+            )
+            self.head = nn.Linear(channels, len(design.class_to_veyra))
 
         def neighbourhood(self, offsets):
-            around = self.neighbour1(self.neighbour_norm1(offsets.flatten(0, 1)))
+            flat = self.neighbour_norm1(offsets.flatten(0, 1))
+            around = self.neighbour1(flat.to(self.point.weight.dtype))
             around = self.neighbour2(self.neighbour_norm2(around).relu_())
-            return around.reshape(len(offsets), NEIGHBOURS, CHANNELS).amax(1)
+            return around.reshape(len(offsets), NEIGHBOURS, channels).amax(1)
 
         def forward(self, features, neighbours, planes):
             features = self.input_norm(features)
@@ -295,6 +344,7 @@ def _build_network(torch):
                     )
                 ]
             )
+            features = features.to(self.point.weight.dtype)
             tokens = self.merge(torch.cat((self.point(features), around), 1))
             for depth, block in enumerate(self.blocks):
                 tokens = block(tokens, planes[depth % len(planes)])
@@ -315,6 +365,7 @@ def convert_state(published: dict) -> dict:
         "embed.final": "merge",
         "classif.0": "head_norm",
         "classif.1": "head",
+        "classif": "head",
     }
     for depth in range(DEPTH):
         spatial, channel = (
@@ -333,7 +384,7 @@ def convert_state(published: dict) -> dict:
         }
     converted = {}
     for key, tensor in published.items():
-        module, field = key.rsplit(".", 1)
+        module, field = key.removeprefix("module.").rsplit(".", 1)
         target = names[module]
         if target.endswith("_scale"):
             converted[target] = tensor.reshape(-1)
@@ -350,7 +401,14 @@ class WaffleIronSemanticProvider:
 
     supported_datasets = frozenset({"pandaset"})
 
-    def __init__(self, checkpoint_path: str | Path, *, device: str = "auto") -> None:
+    def __init__(
+        self,
+        checkpoint_path: str | Path,
+        *,
+        device: str = "auto",
+        point_spacing_m: float = POINT_SPACING_M,
+        design: Design = SCALR_PLUS,
+    ) -> None:
         try:
             import torch
         except ImportError as error:
@@ -359,6 +417,14 @@ class WaffleIronSemanticProvider:
             ) from error
         if device not in DEVICES:
             raise ValueError(f"device must be one of {', '.join(DEVICES)}")
+        low, high = POINT_SPACING_LIMITS_M
+        if (
+            isinstance(point_spacing_m, bool)
+            or not isinstance(point_spacing_m, (int, float))
+            or not low <= point_spacing_m <= high
+        ):
+            raise ValueError(f"point_spacing_m must be between {low} and {high}")
+        self.point_spacing_m = float(point_spacing_m)
         self.checkpoint_path = Path(checkpoint_path)
         if not self.checkpoint_path.is_file():
             raise ValueError(
@@ -377,7 +443,8 @@ class WaffleIronSemanticProvider:
                 self.device_fallback_reason = "auto: no GPU backend; running on cpu"
         elif not available[device]:
             raise ValueError(f"device {device!r} is not available on this host")
-        network = _build_network(torch)
+        self.design = design
+        network = _build_network(torch, design)
         try:
             payload = torch.load(
                 self.checkpoint_path, map_location="cpu", weights_only=True
@@ -389,6 +456,9 @@ class WaffleIronSemanticProvider:
         self._dtype = torch.float32 if device == "cpu" else torch.float16
         self._torch, self._device = torch, device
         self._network = network.eval().to(device=device, dtype=self._dtype)
+        # Coordinates need full precision: half rounds 50 m to steps of 3 cm.
+        self._network.input_norm.float()
+        self._network.neighbour_norm1.float()
         if device == "mps":
             metal = torch.mps.compile_shader(_METAL)
             for block in self._network.blocks:
@@ -407,7 +477,9 @@ class WaffleIronSemanticProvider:
         points = np.asarray(points, dtype=np.float32)
         if points.ndim != 2 or points.shape[1] != 4 or not np.isfinite(points).all():
             raise ValueError("WaffleIron needs finite sensor-frame XYZI (N, 4)")
-        prepared = prepare(points) if len(points) else None
+        prepared = (
+            prepare(points, self.point_spacing_m, self.design) if len(points) else None
+        )
         if prepared is None:
             return np.full(len(points), -1, np.int64), np.zeros(len(points), np.float32)
         features, neighbours, planes, upsample = prepared
@@ -429,7 +501,7 @@ class WaffleIronSemanticProvider:
             )
         with torch.inference_mode():
             logits = self._network(
-                self._tensor(features, self._dtype),
+                self._tensor(features, torch.float32),
                 self._tensor(neighbours, torch.int64),
                 on_device,
             )
@@ -444,7 +516,7 @@ class WaffleIronSemanticProvider:
     ) -> SemanticResult:
         del labels
         best, confidence = self.infer_raw(points)
-        classes = np.where(best >= 0, CLASS_TO_VEYRA[best], 0)
+        classes = np.where(best >= 0, np.array(self.design.class_to_veyra)[best], 0)
         return SemanticResult(classes, np.clip(confidence, 0.0, 1.0), "model")
 
 
@@ -452,7 +524,10 @@ __all__ = [
     "CLASS_NAMES",
     "CLASS_TO_VEYRA",
     "HELD_OUT_SEQUENCES",
+    "SCALR_PLUS",
+    "Design",
     "WaffleIronSemanticProvider",
     "convert_state",
+    "installed_checkpoint",
     "prepare",
 ]

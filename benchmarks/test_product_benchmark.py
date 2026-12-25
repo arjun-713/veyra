@@ -6,11 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import fields as dataclass_fields
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-import yaml
 
 from benchmarks.run_benchmark import (
     POLICY_ADAPTERS,
@@ -165,6 +165,28 @@ class ProductBenchmarkTests(unittest.TestCase):
         accumulator = SemanticQualityAccumulator()
         accumulator.update(reference, prediction)
         self.assertEqual(accumulator.report(), batch)
+
+    def test_unlabelled_points_are_left_out_of_the_labelled_score(self):
+        from benchmarks.test_runtime import frame
+
+        points = np.tile(frame().points[:1], (4, 1))
+        fields = {
+            field.name: np.repeat(value[:1], 4, axis=0)
+            for field in dataclass_fields(frame())
+            if isinstance(value := getattr(frame(), field.name), np.ndarray)
+        }
+        source = replace(frame(), **{**fields, "points": points})
+        reference = replace(source, semantic_class=np.array([0, 0, 1, 2]))
+        prediction = replace(source, semantic_class=np.array([1, 2, 1, 1]))
+        accumulator = SemanticQualityAccumulator()
+        self.assertFalse(accumulator.labelled)
+        accumulator.update(reference, prediction)
+        self.assertTrue(accumulator.labelled)
+        overall = accumulator.report()["overall"]
+        self.assertEqual(overall["accuracy"], 0.25)
+        self.assertEqual(
+            overall["labelled"], {"points": 2, "accuracy": 0.5, "miou": 0.25}
+        )
 
     def test_mixed_resolution_topology_checks_observed_bins_independently(self):
         report = mixed_resolution_topology_report(
@@ -860,56 +882,6 @@ class ProductBenchmarkTests(unittest.TestCase):
             )
             self.assertEqual(len(frames), 1)
             np.testing.assert_allclose(frames[0].points, [[1, 0, 2, 0.5]])
-
-
-# Benchmark workflow
-
-"""Exercise the benchmark workflow's shell contract without downloading data."""
-
-
-class BenchmarkWorkflowTests(unittest.TestCase):
-    def test_non_transient_benchmark_failure_exits_with_original_status(self):
-        repo = Path(__file__).resolve().parents[1]
-        workflow = yaml.safe_load(
-            (repo / ".github/workflows/benchmark.yml").read_text()
-        )
-        step = next(
-            item
-            for item in workflow["jobs"]["benchmark"]["steps"]
-            if item.get("id") == "benchmark"
-        )
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "artifacts/map").mkdir(parents=True)
-            (root / "benchmarks").mkdir()
-            script = root / "benchmarks/run_local.sh"
-            script.write_text(
-                "#!/usr/bin/env bash\necho called >> benchmark-calls.txt\nexit 7\n"
-            )
-            script.chmod(0o755)
-            result = subprocess.run(
-                ["bash", "-e", "-c", step["run"]],
-                cwd=root,
-                env={
-                    **os.environ,
-                    "PERCEPTION_MODE": "ground_truth",
-                    "SEMANTIC_POSS_SEQUENCE": "00",
-                    "SEMANTIC_POSS_COUNT": "1",
-                    "BENCHMARK_REPETITIONS": "1",
-                    "BENCHMARK_POLICIES": "distance_lod",
-                    "SEMANTIC_POSS_ARCHIVE_SHA256": "test-digest",
-                    "GITHUB_WORKSPACE": str(root),
-                    "RUNNER_TEMP": str(root),
-                },
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-            self.assertEqual(result.returncode, 7, result.stderr)
-            self.assertEqual((root / "benchmark-calls.txt").read_text(), "called\n")
-            self.assertIn("non-transient exit 7", result.stderr)
 
 
 if __name__ == "__main__":

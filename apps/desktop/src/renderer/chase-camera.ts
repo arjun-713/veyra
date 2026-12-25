@@ -1,9 +1,9 @@
-// Driver-view chase camera math: pure numbers, no three.js, no allocation
+// Follow camera math: pure numbers, no three.js, no allocation
 // per frame. Heading comes from displacement between successive vehicle
 // positions because the sensor x-axis need not align with travel (e.g.
 // SemanticPOSS: pose[0]≈-1 while driving along +world y). Output is in
 // display coordinates: world (x,y,z) -> display (x,z,-y).
-export const CHASE={minMove:.15,back:10,up:4,ahead:6,lookUp:1,rate:6};
+export const CHASE={minMove:.15,back:21,up:11.5,ahead:13,lookUp:-1,rate:6};
 export type ChaseState={generation:number;index:number;x:number;y:number;z:number;ax:number;ay:number;hx:number;hy:number};
 export const createChaseState=():ChaseState=>({generation:-1,index:-1,x:0,y:0,z:0,ax:0,ay:0,hx:1,hy:0});
 export function resetChase(s:ChaseState){s.generation=-1;s.index=-1;}

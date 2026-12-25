@@ -420,7 +420,7 @@ mod tests {
         assert!(config["map"]["executable"]
             .as_str()
             .unwrap()
-            .ends_with("veyra_runtime"));
+            .ends_with(&format!("veyra_runtime{}", std::env::consts::EXE_SUFFIX)));
         assert_eq!(config["dataset"], "generic");
     }
 
@@ -442,7 +442,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("veyra-controller-test-{}", std::process::id()));
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        let mapper = root.join("bin/veyra_runtime");
+        let mapper = root.join(format!("bin/veyra_runtime{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&mapper, b"mapper").unwrap();
 
         let controller = RuntimeController::new(&root);

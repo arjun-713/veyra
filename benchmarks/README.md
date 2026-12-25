@@ -29,16 +29,14 @@ Pass
 `--policies ablation_distance,ablation_geometry,ablation_semantics,ablation_motion,ablation_traversability,utility_lod`
 to run the complete UtilityLOD signal experiment. Its structured result,
 delta directions, CSV behavior, and compatibility rules are defined in
-[`docs/benchmark-contract.md`](../docs/benchmark-contract.md). Scheduled CI
-runs are not configured for this workflow; start it manually when the selected
-data and runtime permit.
+[`docs/benchmark-contract.md`](../docs/benchmark-contract.md).
 
 ## Legacy standalone scan harness
 
 `benchmarks/regression.py` remains available for debugging a single raw scan,
-but it is not part of the manual SemanticPOSS benchmark workflow. That workflow
-uses the official archive and can run adapter, perception, map-policy, and
-correctness/performance checks together. Older four-policy schema-v2
+but it is not part of the SemanticPOSS benchmark below, which runs adapter,
+perception, map-policy, and correctness/performance checks together. Older
+four-policy schema-v2
 artifacts remain valid regression baselines; comparisons use policy keys
 present in both artifacts.
 
@@ -73,27 +71,22 @@ bounded, world-aligned 5 cm ROI selected from Uniform5 bounds; crops are
 reported in the artifact provenance. The complete metric and planner definitions are in
 [`docs/benchmark-contract.md`](../docs/benchmark-contract.md).
 
-## Manual SemanticPOSS benchmark
+## SemanticPOSS benchmark
 
-The `SemanticPOSS benchmark` workflow is started with `workflow_dispatch`.
-It uses the official SemanticPOSS archive from the POSS website. Archive size
-and SHA-256 are pinned in the workflow and checked before use.
+Benchmarks run locally, on named hardware; GitHub only runs tests and builds.
+With the official archive extracted to `data/raw/semanticposs/dataset`:
 
-The operator selects sequence, frame count, perception mode, policies, and
-repetitions at dispatch. Defaults select 488 frames of sequence `00` and the
-four public policies. One configured perception output is sent through each
-selected policy, preserving shared-input comparisons.
+```bash
+python -m scripts.fetch_semantic_model
+benchmarks/run_local.sh --dataset semanticposs --sequence 00 --count 488 \
+  --warmup-frames 10 --policies uniform5,uniform40,distance_lod,utility_lod \
+  --perception-config configs/perception-salsanext.yaml \
+  --output-dir artifacts/map
+```
 
-The archive URL, byte count, and trusted SHA-256 are pinned in the workflow;
-any upstream archive mutation fails verification. Each JSON artifact records
-the archive digest, git SHA, sequence/frame range, config digest, model digest
-when applicable, runner CPU/RAM/OS, and compiler/build metadata. The workflow
-uses an immutable archive cache keyed by its digest. A cache miss
-downloads to a temporary path, verifies size and SHA-256, then saves only the
-verified archive. The Actions summary contains the compact tables; JSON, CSV,
-and provenance files remain available as artifacts. Hosted-runner performance
-changes over 20% versus the latest successful `main` artifact are warnings;
-correctness failures are hard failures.
+One perception output is sent through every policy, so they share the same input.
+`python -m benchmarks.render_report` turns the result into tables and, with
+`--fail-on-correctness`, fails on broken map invariants.
 
 ## Frozen UtilityLOD challenges
 

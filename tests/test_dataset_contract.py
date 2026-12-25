@@ -124,6 +124,11 @@ class GenericManifestAdapterTests(unittest.TestCase):
             # Two candidates are ambiguous, so the user chooses.
             self.assertIsNone(found["dataset"])
             self.assertEqual(found["status"], "partial")
+            self.assertEqual(found["candidates"], [])
+            # KITTI and POSS look alike on disk; only those two are offered.
+            Path(parent, "sequences", "00", "velodyne").mkdir(parents=True)
+            found = inspect_dataset(parent, "auto")
+            self.assertEqual(found["candidates"], ["semanticposs", "semantickitti"])
 
     def test_requires_schema_taxonomy_and_point_convention(self):
         _manifest(self.root, [self.frame()])

@@ -218,22 +218,18 @@ class PerceptionPipeline:
     def _waffleiron_provider(semantic_config: dict[str, Any]) -> Any:
         """Build the PandaSet network; never substitutes ground truth.
 
-        Without a configured checkpoint, use the one that
-        ``scripts/fetch_semantic_model.py`` installs in the repository or in
-        the user's cache (the only writable place for a packaged app).
+        Without a configured checkpoint, use the installed one.
         """
-        from perception.semantic.waffleiron import WaffleIronSemanticProvider
+        from perception.semantic.waffleiron import (
+            POINT_SPACING_M,
+            WaffleIronSemanticProvider,
+            installed_checkpoint,
+        )
 
         configured = semantic_config.get("checkpoint")
         if configured is not None and not isinstance(configured, str):
             raise PerceptionConfigurationError("waffleiron checkpoint must be a path")
-        if configured:
-            path = Path(configured).expanduser()
-        else:
-            name = "scalr-plus-panda64/ckpt_last.pth"
-            installed = Path(__file__).resolve().parents[1] / "data/cache/models" / name
-            cached = Path.home() / ".cache/veyra/models" / name
-            path = installed if installed.is_file() else cached
+        path = Path(configured).expanduser() if configured else installed_checkpoint()
         if not path.is_file():
             raise PerceptionConfigurationError(
                 f"the neural segmentation model is not installed: {path} is missing. "
@@ -242,7 +238,9 @@ class PerceptionPipeline:
             )
         try:
             return WaffleIronSemanticProvider(
-                path, device=semantic_config.get("device", "auto")
+                path,
+                device=semantic_config.get("device", "auto"),
+                point_spacing_m=semantic_config.get("point_spacing_m", POINT_SPACING_M),
             )
         except ValueError as error:
             raise PerceptionConfigurationError(str(error)) from error

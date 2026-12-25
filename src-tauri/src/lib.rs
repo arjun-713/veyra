@@ -5,6 +5,7 @@ mod control_host;
 mod desktop_control;
 #[cfg(test)]
 mod packaged_e2e;
+mod replay_frames;
 pub mod supervisor;
 mod telemetry;
 mod visualization_transport;
@@ -57,6 +58,7 @@ pub fn run() {
             let startup_diagnostic = control.startup_diagnostic().map(str::to_owned);
             app.manage(Mutex::new(control));
             app.manage(BenchmarkArtifacts::default());
+            app.manage(replay_frames::ReplayFrames::default());
             app.manage(visualization_transport::VisualizationTransport::default());
             let event_pump = EventPump::new();
             spawn_event_pump(app.handle().clone(), Arc::clone(&event_pump.running));
@@ -89,6 +91,7 @@ pub fn run() {
             commands::runtime_shutdown,
             commands::runtime_visualization_transport,
             commands::take_visualization,
+            commands::read_replay_frame,
         ]);
     let app = builder
         .build(tauri::generate_context!())
@@ -132,6 +135,9 @@ fn spawn_event_pump(app_handle: tauri::AppHandle, running: Arc<AtomicBool>) {
                             if let Some(artifacts) = app_handle.try_state::<BenchmarkArtifacts>() {
                                 artifacts.observe(&payload);
                             }
+                            app_handle
+                                .state::<replay_frames::ReplayFrames>()
+                                .observe(&payload);
                             let _ = app_handle.emit(channel, payload);
                         }
                         Ok(None) => {}
@@ -185,10 +191,19 @@ fn runtime_root_with_executable_dir(resource_dir: &Path, executable_dir: &Path) 
         if staged_backend.join("manifest.json").is_file()
             && staged_backend.join("runtime/__main__.py").is_file()
         {
-            return staged_backend;
+            return plain_path(staged_backend);
         }
     }
-    resource_dir.to_path_buf()
+    plain_path(resource_dir.to_path_buf())
+}
+
+/// Windows returns resolved paths as `\\?\C:\...`. Python, its packages and
+/// the file dialogs expect the ordinary `C:\...` spelling of the same path.
+pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(drive) if drive.as_bytes().get(1) == Some(&b':') => PathBuf::from(drive),
+        _ => path,
+    }
 }
 
 fn application_runtime_root(resource_dir: &Path, development_repo: Option<&Path>) -> PathBuf {

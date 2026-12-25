@@ -1,14 +1,30 @@
 # Veyra desktop
 
-Tauri 2 + Svelte 5 + TypeScript + Vite, with Three.js and uPlot. Mapping and
-perception run in separate backend processes. The desktop consumes the product
-runtime protocol in `../../runtime/` through Tauri commands and events
-(`src-tauri/`).
+One interface, two ways to run it: a page served on localhost, or a Tauri 2
+desktop app. It is Svelte 5 + TypeScript + Vite with Three.js. Mapping and
+perception run in separate backend processes (`../../runtime/`).
 
-## Run from source
+## Run on localhost
 
 Build `veyra_runtime` with the root CMake project and install the root Python
-requirements into a virtual environment. Then:
+requirements into a virtual environment. Then, from the repository root:
+
+```sh
+(cd apps/desktop && npm ci && npm run build)
+python -m runtime.web
+```
+
+It opens <http://localhost:8760>. On Windows use the environment's
+`Scripts\python.exe`; `build\apps\runtime\Release\veyra_runtime.exe` is found
+automatically. `--port`, `--no-browser` and `--page` are the useful options.
+
+The server drives one session, like the desktop app. It listens on this
+computer only, refuses requests from other sites, and never takes the mapper's
+path from the page.
+
+## Run the desktop app from source
+
+With the same build and virtual environment:
 
 ```sh
 cd apps/desktop
@@ -24,62 +40,38 @@ The dataset root is chosen through the native directory picker. Imported
 configuration cannot replace the trusted C++ executable. Generic datasets use
 the existing manifest adapter; real external poses remain required by mapping.
 
-## Session flow
+## The flow
 
-1. Open **Session setup**, choose the dataset format, and select its directory.
-   Files are read in place; selecting a folder does not yet process the map.
-2. Review the discovered sequence, frames, labels, poses and timestamps.
-   Missing timestamps mean temporal motion evidence is unavailable, not measured.
-3. Review the resource profile, selected frame limit and full-sequence setting;
-   choose a resolution policy before opening the session.
-4. Select **Open dataset & preview**. The backend validates configuration,
-   starts the session and processes the first frame; Viewer opens automatically.
-5. Play, pause, seek, change speed/layers/policy in **Viewer**. **Overview**
-   shows the same real raw, semantic and adaptive-map frame.
-6. Inspect measured stages/process memory in **Performance**. **Evaluation**
-   runs session validation and four-policy benchmarks or opens saved reports.
-7. Stop or restart the active session in **Session setup**. Advanced JSON,
-   preset import/check/save stay collapsed until needed.
+1. **Open a recording.** Choose its folder. Veyra recognises the dataset, or
+   asks when two layouts look alike.
+2. **Choose** a scene, who recognises objects (the neural network, or the labels
+   supplied with the recording) and how detail is spent. When the network cannot
+   run, the form says why.
+3. **Build the map.** Frames appear as they are mapped, with the time left. The
+   finished map is cached, so opening the same scene again takes seconds.
+4. **Look around.** Play, seek, orbit, or click a spot to inspect it.
+5. **Results** measures memory, speed and accuracy on the open scene.
 
-Viewer provides point/cell layers, camera presets, follow mode, cell inspection,
-playback, seek and policy switching. Performance reports backend
-measurements; desktop-shell process rows are unavailable in Tauri builds,
-which emit no `desktop_telemetry`. Missing measurements remain unavailable.
-Evaluation consumes existing schema-2 reports. Session setup imports, validates
-and saves session JSON; all display budgets are bounded independently from map
-input. The Utility heatmap displays the normalized score exported by the engine.
+| View | Shows |
+| --- | --- |
+| Objects | Semantic class of each cell |
+| Drivable | Drivable, blocked or unknown |
+| Moving | Vehicles and people, by motion state |
+| Detail | Cell size, 5 to 40 cm |
+| Height | Height relative to the road |
+| Raw scan | The newest scan, before mapping |
 
-## Judge View and cell inspection
+What the interface claims, and what it does not:
 
-In Viewer, select **Map** or **Both**, then enable **Judge View** in the map
-toolbar. It turns on semantic display and range rings without changing policy,
-perception or telemetry. Camera/follow/visibility settings remain selected;
-exiting restores the preceding display state. Live and Smooth Replay are
-labelled separately; [runtime replay](../../docs/product-runtime.md#smooth-replay)
-defines recorded metrics and presentation FPS.
-
-Range bands and resolution explanations come from the engine's
-`policy_descriptor` (level ladder, boundaries and protected/window radii).
-Older caches without it show unavailable configuration. Click a rendered cell
-to highlight its world-space footprint and open the inspector:
-
-- **Resolution:** Uniform policies explain their fixed level; DistanceLOD
-  compares configured range with stored level. UtilityLOD shows refinement
-  direction and stored signals; absent decision attribution remains explicit.
-- **2.5D anatomy:** separate ground, obstacle and overhead profiles show
-  count/mean/min/max, with unavailable empty layers. Pooled elevation is a
-  summary, not a physical surface. Ground absent beside obstacle support is
-  unobserved; it is not proof of backend visibility or free space.
-- **Perception/state:** taxonomy names, confidence, motion, traversability,
-  observations and quality use measured fields. Unsupported surface/visibility
-  evidence stays unavailable. Selection re-resolves by world key each frame
-  and reports when that leaf is no longer active.
-
-Layer transport is defined in the [visualization contract](../../docs/product-runtime.md#visualization-contract).
-The coordinate bar discloses cell selection mode, displayed/total counts and
-renderer clamps. Unknown is never presented as drivable. Same-frame policy
-comparisons need benchmark artifacts, and ghost-cleanup demonstrations need
-real timestamps and usable motion evidence.
+- A cell with anything standing more than 0.12 m above its ground is shown as
+  blocked, whatever its averaged drivable evidence says. The limit is the
+  mapper's own `step_limit_m`. Unknown is never shown as drivable.
+- The map on screen gathers cells from recent scans for display. This never
+  feeds the mapper.
+- After a seek, the preceding 24 scans are replayed first, so the map is not
+  empty around the vehicle.
+- The dense 3D grid in Results is labelled as calculated. Labels supplied with a
+  recording are never scored as recognition.
 
 ## Checks
 
@@ -89,7 +81,7 @@ npm run check
 npm run build
 ```
 
-`npm run build` compiles the renderer frontend consumed by the Tauri shell
+`npm run build` compiles the page used by both the localhost server and the Tauri shell
 (`npm run tauri:build:frontend` is the same build under its Tauri alias).
 End-to-end desktop coverage is the Rust packaged suite in `src-tauri/`
 (real-data flow on the staged bundle; see `reports/closure/tauri/RESULT.md`).
@@ -98,7 +90,7 @@ Data/engine acceptance remains in the root runtime test suite.
 ## Packaging
 
 Tauri builds the Linux deb/rpm/AppImage, Windows NSIS, and macOS DMG bundles
-(see `src-tauri/tauri.conf.json` and `.github/workflows/release-tauri.yml`).
+(see `src-tauri/tauri.conf.json` and `.github/workflows/builds.yml`).
 Run `npm run tauri:build` on the target OS. A release package must stage a
 backend directory with `scripts/stage_tauri_backend.py` (built on
 `scripts/package_backend.py`).
@@ -135,21 +127,22 @@ Normal shutdown asks the runtime to close its mapper and then closes stdin.
 The supervisor escalates to killing/reaping the Python child after a bounded
 wait. Forced whole-process-tree cleanup on every OS is not claimed verified.
 
-`.github/workflows/release-tauri.yml` builds the Tauri bundles on their native
-runners, stages the backend, runs product checks, creates an aggregate
-`release-manifest.json` and `SHA256SUMS`, and publishes installers to a GitHub
-Release. Signing/notarization is separate from a successful build or publish;
+`.github/workflows/builds.yml` makes the installers for Windows, macOS (Apple
+silicon and Intel) and Linux on their own systems, starts the built app, and maps
+a small recording with it. Pull requests keep the installers for 14 days on the
+run page. Signing/notarization is separate from a successful build or publish;
 do not describe a bundle as signed unless release provenance verifies it.
 
 ### Automatic releases
 
-Every push to `main` starts the native release workflow. Its run number provides
-the automatic patch increment: with a checked-in version of `0.1.0`, workflow
-run 12 builds `0.1.12` and publishes tag `v0.1.12`. Retries retain the same
-version; skipped/failed runs can leave version gaps. Keep the checked-in version
-as the release-series baseline, rather than stamping it back into Git after
-each build. Explicit `v*` tags and manual versions remain supported; semantic
-prerelease versions do not become the stable download.
+A push to `main` that changes more than documentation also publishes a GitHub
+Release, once all four builds succeed. The number of the Builds run is the patch
+version: with a checked-in version of `0.2.0`, run 12 publishes `v0.2.12`. Runs
+that publish nothing leave gaps. Keep the checked-in version as the start of the
+series rather than stamping it back into Git. A pushed `v*` tag publishes that
+exact version, and so does starting Builds by hand with a version; starting it
+without one only builds. Semantic prerelease versions do not become the stable
+download.
 
 The version is stamped before staging so the backend manifest and installer
 agree. Each native job verifies a relocated bundled Python runtime, its
@@ -204,27 +197,19 @@ checks for the release and platform being distributed.
 
 ## Runtime boundaries
 
-Rust owns native pickers, export paths, process launch and named commands
+In the desktop app, Rust owns native pickers, export paths, process launch and named commands
 (`open_dataset`, `command`, `veyra://event`). The renderer has no shell/process
 API. Bounded diagnostics, telemetry windows, GPU/display budgets and coalescing
 are documented in the [product runtime](../../docs/product-runtime.md).
 
 ## Visual conventions
 
-The desktop uses a light shell and dark spatial viewports: precise alignment,
-system typography, quiet separators and one primary action per task. Navigation
-is Overview / Viewer / Session setup / Performance / Evaluation; source settings
-belong to setup, playback to Viewer. Advanced settings are disclosed progressively.
+The map is the interface: it fills the window and controls float over it. Copy
+is kept to labels and one short line where a choice needs it.
 
-- Font: `-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif`;
-  monospace for measurements/paths/config. Type: 9–11 px viewport labels,
-  12–15 px controls, 17–21 px panels, 24 px pages, 32–40 px empty states.
-- Palette: canvas `#f5f5f7`, surface `#ffffff`, sidebar `#ededf0`, ink `#1d1d1f`,
-  secondary `#626269`, separator `#dedee3`, accent `#0069df`.
-- Radius: controls 8 px, panels 14 px, toolbars 12 px. Spacing: 4/8/12/16/24/32/48 px.
-- Icons: authored 24 px SVGs, rounded 1.7 px strokes. Motion: 140 ms feedback,
-  200 ms ease-out entry; only busy indicators loop, respecting reduced motion/transparency.
-
-Empty screens explain the next action; active Overview uses the three real
-spatial previews. Ground truth stays labelled, missing values stay unavailable,
-and resource savings do not imply map-quality superiority.
+- Tokens live in `src/renderer/style.css`; map colours and legends in
+  `src/renderer/views.ts`. Every legend entry is a class or range the map draws.
+- System fonts; numbers use tabular figures.
+- `src/assets/map.webp` is a 3840 × 2160 render of the app's own map of PandaSet
+  scene 097.
+- Motion respects `prefers-reduced-motion`.

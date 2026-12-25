@@ -3,52 +3,53 @@
  import * as THREE from 'three';
  import MapCanvas from '../../src/renderer/MapCanvas.svelte';
  import type {WireFrame} from '../../src/core';
+ import {Player} from '../../src/renderer/player';
+ import {createSceneWorker} from '../../src/renderer/scene';
+ import type {Spot} from '../../src/renderer/views';
 
- let frame=$state.raw<WireFrame|null>(null),stats=$state<Record<string,any>>({});
- let accumulate=$state(1),view=$state('orbit'),follow=$state(false),mode=$state('semantic');
- const probe:Record<string,any>=(window as any).canvasProbe={statsCalls:0,frameStatsCalls:0,uploads:[] as number[],creates:0,deletes:0};
+ let options=$state<Record<string,any>>({}),camera=$state<'follow'|'top'|'free'>('follow'),view=$state<any>('objects');
+ let lens:THREE.PerspectiveCamera,picked=$state.raw<Spot|null>(null);
+ const worker=createSceneWorker(scene=>player.built(scene),message=>console.error(message)),player:Player=new Player(worker.build);
+ const probe:Record<string,any>=(window as any).canvasProbe={creates:0,deletes:0};
  // Observe real Three/WebGL work without replacing the renderer or controls.
- let scene:THREE.Scene,camera:THREE.PerspectiveCamera;
- const add=THREE.Scene.prototype.add,project=THREE.PerspectiveCamera.prototype.updateProjectionMatrix;
- THREE.Scene.prototype.add=function(...objects){scene=this;return add.apply(this,objects);};
- THREE.PerspectiveCamera.prototype.updateProjectionMatrix=function(){camera=this;return project.call(this);};
- Object.defineProperty(probe,'snapshot',{get:()=>{
-  const points=scene?.children.find(child=>child instanceof THREE.Points) as THREE.Points;
-  const cells=scene?.children.find(child=>child instanceof THREE.InstancedMesh) as THREE.InstancedMesh;
-  if(!points||!cells||!camera)return null;
-  const position=points.geometry.getAttribute('position') as THREE.BufferAttribute;
-  return {points:points.geometry.drawRange.count,cells:cells.count,pointBuffer:position.id,
-   pointVersion:position.version,cellVersion:cells.instanceMatrix.version,
-   camera:camera.position.toArray(),creates:probe.creates};
- }});
- const gl=WebGL2RenderingContext.prototype;
- const upload=gl.bufferSubData,remove=gl.deleteBuffer,create=gl.createBuffer;
+ const project=THREE.PerspectiveCamera.prototype.updateProjectionMatrix;
+ THREE.PerspectiveCamera.prototype.updateProjectionMatrix=function(){lens=this;return project.call(this);};
+ const gl=WebGL2RenderingContext.prototype,remove=gl.deleteBuffer,create=gl.createBuffer;
  gl.createBuffer=function(){probe.creates++;return create.call(this);};
- gl.bufferSubData=function(...args:any[]){
-  const array=args[2];
-  probe.uploads.push((args[4]||array.length-(args[3]||0))*array.BYTES_PER_ELEMENT);
-  return (upload as any).apply(this,args);
- };
  gl.deleteBuffer=function(buffer){probe.deletes++;return remove.call(this,buffer);};
- function onStats(value:Record<string,any>){probe.statsCalls++;if('rendered_points' in value)probe.frameStatsCalls++;stats={...stats,...value};}
- const settle=async()=>{await tick();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);};
- probe.present=async(index:number,count=2,extra:Record<string,any>={})=>{
-  const rows=new Float32Array(count*17+17);
-  for(let i=0;i<count;i++){rows[i*17]=index+i;rows[i*17+2]=1;rows[i*17+4]=9;}
-  rows.set([index,0,1,.1,9,0,1,1,.5],count*17);
-  frame={metadata:{generation:1,index,dataset:'fixture',sequence:'00',pose_available:true,
-   pose:[1,0,0,index,0,1,0,0,0,0,1,0,0,0,0,1],layers:{semantic:'ground_truth'},
-   points:{offset:0,count,stride:68},cells:{offset:count*68,count:1,stride:68},...extra},payload:new Uint8Array(rows.buffer)};
-  await settle();return {...probe.snapshot,statsCalls:probe.statsCalls,frameStatsCalls:probe.frameStatsCalls,stats:{...stats}};
+ const paint=()=>new Promise(requestAnimationFrame);
+ probe.settle=async(frames=2)=>{await tick();for(let i=0;i<frames;i++)await paint();};
+ probe.read=()=>({cells:player.current?.count??0,camera:lens?.position.toArray(),mode:camera,picked:picked&&{...picked},creates:probe.creates,deletes:probe.deletes});
+ /** Two road cells beside a vehicle that drives along world +x. */
+ const scan=(index:number):WireFrame=>{
+  const rows=new Float32Array(17*3);
+  rows.set([index,0,1,.1,9],0);
+  for(const [i,y] of [[1,3],[2,-3]] as const)rows.set([index*.1+4.05,y+.05,-1.9,.1,9,0,1,1],i*17);
+  const layers=new Float32Array(30);for(const o of [0,15])layers.set([5,-1.9,-1.9,-1.9,0],o);
+  const payload=new Uint8Array(rows.byteLength+layers.byteLength);payload.set(new Uint8Array(rows.buffer));payload.set(new Uint8Array(layers.buffer),rows.byteLength);
+  return {payload,metadata:{generation:1,index,dataset:'fixture',sequence:'00',pose_available:true,pose:[1,0,0,index,0,1,0,0,0,0,1,0,0,0,0,1],
+   points:{offset:0,count:1,stride:68},cells:{offset:68,count:2,stride:68},physical_layers:{version:1,offset:204,count:2,stride:60}}};
  };
- probe.clear=async()=>{frame=null;await settle();};
- probe.settings=async(options:Record<string,any>)=>{
-  if(options.accumulate!==undefined)accumulate=options.accumulate;
-  if(options.view!==undefined)view=options.view;
-  if(options.follow!==undefined)follow=options.follow;
-  if(options.mode!==undefined)mode=options.mode;
-  await settle();return probe.snapshot;
+ /** As while a map is being built. */
+ probe.present=async(index:number)=>{
+  player.live(scan(index));
+  while(player.current?.meta.index!==index)await paint();
+  await probe.settle();return probe.read();
  };
- probe.settle=settle;
+ /** A finished recording, played by the canvas itself. */
+ probe.open=(frames:number,fps:number)=>{
+  const seen:number[]=[];player.onShow=scene=>seen.push(scene.meta.index);player.fps=fps;
+  player.open({frames,read:async index=>scan(index)});
+  return new Promise<{seen:number[];steps:number[]}>(done=>{
+   const steps:number[]=[];let last=lens.position.x;
+   const watch=()=>{steps.push(lens.position.x-last);last=lens.position.x;if(seen.length<frames)requestAnimationFrame(watch);else done({seen,steps});};
+   requestAnimationFrame(watch);
+  });
+ };
+ probe.clear=async()=>{player.close();await probe.settle();return probe.read();};
+ probe.set=async(next:Record<string,any>)=>{camera=next.camera??camera;view=next.view??view;options={...options,...next};await probe.settle();return probe.read();};
+ /** Page position of a world point, to click it. */
+ probe.at=(x:number,y:number,z:number)=>{const p=new THREE.Vector3(x,z,-y).project(lens);return [(p.x+1)/2*innerWidth,(1-p.y)/2*innerHeight];};
 </script>
-<MapCanvas {frame} {mode} {accumulate} {view} {follow} showPoints={true} showCells={true} boundaries={false} {onStats}/>
+<MapCanvas {player} {view} {camera} selected={picked} outlines={options.outlines??false} rings={options.rings??false} onCamera={value=>camera=value} onPick={spot=>picked=spot}/>
+<style>:global(body){--surface:#111}</style>

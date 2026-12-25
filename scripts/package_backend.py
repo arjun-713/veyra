@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -271,6 +272,7 @@ def _macho_dependencies(path: Path) -> tuple[str | None, list[str]]:
             if line.strip()
             and not line.rstrip().endswith(":")
             and "is not an object file" not in line.lower()
+            and "is an llvm bit-code file" not in line.lower()
         ]
 
     identity = entries("-D")
@@ -416,6 +418,10 @@ def stage_backend(
             "veyra_benchmark.exe" if platform == "win32" else "veyra_benchmark"
         )
         shutil.copy2(benchmark, output / "bin" / benchmark_name)
+    # Some libraries arrive read-only, and a rebuild could not replace its copy.
+    for path in output.rglob("*"):
+        if path.is_file():
+            path.chmod(path.stat().st_mode | stat.S_IWUSR)
     files = {
         path.relative_to(output).as_posix(): {
             "bytes": path.stat().st_size,

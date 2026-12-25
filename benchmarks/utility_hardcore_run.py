@@ -21,6 +21,8 @@ from benchmarks.run_benchmark import (
     POLICY_ADAPTERS,
     PolicyAdapter,
     _fine_reference_from_snapshot,
+)
+from benchmarks.run_benchmark import (
     run as benchmark_run,
 )
 from benchmarks.utility_hardcore import manifest_digest, regional_comparison

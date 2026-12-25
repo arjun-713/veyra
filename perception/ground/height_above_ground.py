@@ -18,7 +18,6 @@ counts as "ground model unavailable" rather than silently treating as level.
 
 from __future__ import annotations
 
-
 import numpy as np
 
 __all__ = ["height_above_ground"]

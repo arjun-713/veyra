@@ -13,6 +13,7 @@ import numpy as np
 
 from perception.pipeline import PerceptionConfigurationError, PerceptionPipeline
 from perception.semantic import waffleiron
+from runtime.datasets import neural_status
 from scripts.fetch_semantic_model import fetch
 from scripts.measure_pandaset import RAW_TO_NETWORK, summarize
 
@@ -51,6 +52,12 @@ class PreprocessingTests(unittest.TestCase):
         self.assertEqual(
             len(waffleiron.prepare(doubled)[0]), len(waffleiron.prepare(points)[0])
         )
+
+    def test_wider_spacing_leaves_fewer_points_and_still_labels_all(self):
+        points = scan()
+        fine, coarse = (waffleiron.prepare(points, spacing) for spacing in (0.1, 2.0))
+        self.assertLess(len(coarse[0]), len(fine[0]))
+        self.assertEqual(len(coarse[3]), len(points))
 
     def test_too_few_points_are_unusable(self):
         self.assertIsNone(waffleiron.prepare(scan(5)))
@@ -116,6 +123,28 @@ class WiringTests(unittest.TestCase):
             pipeline.process(frame)
         provider.infer.assert_not_called()
 
+    def test_availability_is_reported_with_the_reason_before_opening(self):
+        self.assertIn("PandaSet", neural_status("semanticposs")["reason"])
+        with mock.patch("importlib.util.find_spec", return_value=None):
+            self.assertIn("PyTorch", neural_status("pandaset")["reason"])
+        missing = Path("/nonexistent/model.pth")
+        with (
+            mock.patch("importlib.util.find_spec", return_value=object()),
+            mock.patch.object(waffleiron, "installed_checkpoint", return_value=missing),
+        ):
+            status = neural_status("pandaset")
+            self.assertFalse(status["available"])
+            self.assertIn("fetch_semantic_model.py", status["reason"])
+        with (
+            mock.patch("importlib.util.find_spec", return_value=object()),
+            mock.patch.object(
+                waffleiron, "installed_checkpoint", return_value=Path(__file__)
+            ),
+        ):
+            status = neural_status("pandaset")
+        self.assertTrue(status["available"])
+        self.assertIn("097", status["unseen"])
+
     def test_every_network_class_maps_to_a_veyra_class_or_unknown(self):
         self.assertEqual(len(waffleiron.CLASS_TO_VEYRA), len(waffleiron.CLASS_NAMES))
         unknown = np.flatnonzero(waffleiron.CLASS_TO_VEYRA == 0)
@@ -166,6 +195,17 @@ class PublishedCheckpointTests(unittest.TestCase):
         scored = truth[kept] >= 0
         self.assertGreater(np.mean(best[scored] == truth[kept][scored]), 0.85)
         self.assertTrue(np.all((confidence > 0) & (confidence <= 1.001)))
+
+    def test_half_precision_keeps_distant_coordinates(self):
+        provider = waffleiron.WaffleIronSemanticProvider(CHECKPOINT)
+        if provider.execution_device == "cpu":
+            self.skipTest("the CPU runs in full precision")
+        points = np.load(SCENE / "40.xyzi.npy")
+        far = np.hypot(points[:, 0], points[:, 1]) > 40
+        half, _ = provider.infer_raw(points[far])
+        exact = waffleiron.WaffleIronSemanticProvider(CHECKPOINT, device="cpu")
+        full, _ = exact.infer_raw(points[far])
+        self.assertGreater(np.mean(half == full), 0.995)
 
 
 if __name__ == "__main__":

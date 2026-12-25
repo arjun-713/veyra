@@ -1,4 +1,6 @@
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -212,37 +214,124 @@ fn persist_credentials(
             fs::Permissions::from_mode(0o700),
         )
         .map_err(ControlHostError::Storage)?;
-        write_protected_file(token_file, secret.as_bytes())?;
-        let discovery = format!(
-            "{{\"schema_version\":1,\"endpoint\":\"{endpoint}\",\"token_file\":{}}}\n",
-            serde_json::to_string(token_file.to_string_lossy().as_ref()).expect("path string")
-        );
-        write_protected_file(discovery_file, discovery.as_bytes())?;
-        Ok(())
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (token_file, discovery_file, endpoint, secret);
-        Err(ControlHostError::Storage(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "protected discovery storage is not implemented on this platform",
-        )))
-    }
+    write_protected_file(token_file, secret.as_bytes())?;
+    let discovery = format!(
+        "{{\"schema_version\":1,\"endpoint\":\"{endpoint}\",\"token_file\":{}}}\n",
+        serde_json::to_string(token_file.to_string_lossy().as_ref()).expect("path string")
+    );
+    write_protected_file(discovery_file, discovery.as_bytes())
+}
+
+fn write_protected_file(path: &Path, contents: &[u8]) -> Result<(), ControlHostError> {
+    let mut file = create_private_file(path).map_err(ControlHostError::Storage)?;
+    file.write_all(contents)
+        .map_err(ControlHostError::Storage)?;
+    file.sync_all().map_err(ControlHostError::Storage)
 }
 
 #[cfg(unix)]
-fn write_protected_file(path: &Path, contents: &[u8]) -> Result<(), ControlHostError> {
+fn create_private_file(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
+    OpenOptions::new()
         .create(true)
         .truncate(true)
         .write(true)
         .mode(0o600)
         .open(path)
-        .map_err(ControlHostError::Storage)?;
-    file.write_all(contents)
-        .map_err(ControlHostError::Storage)?;
-    file.sync_all().map_err(ControlHostError::Storage)
+}
+
+/// Creates the file with an access list naming only its owner and the system,
+/// and inheriting nothing from the folder: the Windows equivalent of 0600.
+#[cfg(windows)]
+fn create_private_file(path: &Path) -> io::Result<File> {
+    use std::ffi::c_void;
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut c_void,
+        inherit_handle: i32,
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text: *const u16,
+            revision: u32,
+            descriptor: *mut *mut c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const SecurityAttributes,
+            disposition: u32,
+            flags: u32,
+            template: *mut c_void,
+        ) -> *mut c_void;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const CREATE_NEW: u32 = 1;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+
+    // Reopening an old file would keep its old access list.
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let rules: Vec<u16> = "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: both strings are NUL-terminated and outlive the calls, the
+    // descriptor is freed once, and the handle is owned only by the `File`.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let security = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor,
+            inherit_handle: 0,
+        };
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &security,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        let error = io::Error::last_os_error();
+        LocalFree(descriptor);
+        if handle as isize == -1 {
+            return Err(error);
+        }
+        Ok(File::from_raw_handle(handle))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_private_file(_path: &Path) -> io::Result<File> {
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "protected discovery storage is not implemented on this platform",
+    ))
 }
 
 fn validate_token_file(path: &Path) -> Result<(), ControlHostError> {
@@ -373,6 +462,19 @@ mod tests {
         let record = fs::read_to_string(discovery).unwrap();
         assert!(!record.contains(&"a".repeat(64)));
         validate_token_file(&token).unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("icacls")
+                .arg(&token)
+                .output()
+                .unwrap();
+            let access = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{access}");
+            assert!(!access.contains("(I)"), "inherited access: {access}");
+            for group in ["Everyone", "BUILTIN\\Users", "Authenticated Users"] {
+                assert!(!access.contains(group), "{group} has access: {access}");
+            }
+        }
         let _ = fs::remove_dir_all(root);
     }
 

@@ -559,12 +559,14 @@ class ViewerBindAddressTests(unittest.TestCase):
             def serve_forever(self):
                 raise KeyboardInterrupt
 
-        with mock.patch.object(server.http.server, "ThreadingHTTPServer", FakeServer):
-            with mock.patch("builtins.print"):
-                server.main([])
-                self.assertEqual(captured["address"], ("127.0.0.1", 8765))
-                server.main(["--host", "0.0.0.0", "--port", "8765"])
-                self.assertEqual(captured["address"], ("0.0.0.0", 8765))
+        with (
+            mock.patch.object(server.http.server, "ThreadingHTTPServer", FakeServer),
+            mock.patch("builtins.print"),
+        ):
+            server.main([])
+            self.assertEqual(captured["address"], ("127.0.0.1", 8765))
+            server.main(["--host", "0.0.0.0", "--port", "8765"])
+            self.assertEqual(captured["address"], ("0.0.0.0", 8765))
         self.assertIs(captured["handler"], server.Handler)
 
     def test_repo_root_resolves_from_outside_the_checkout(self):

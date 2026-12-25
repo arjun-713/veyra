@@ -35,6 +35,7 @@ from perception.semantic.waffleiron import (
     CLASS_NAMES,
     CLASS_TO_VEYRA,
     HELD_OUT_SEQUENCES,
+    POINT_SPACING_M,
     WaffleIronSemanticProvider,
 )
 
@@ -86,8 +87,12 @@ def summarize(confusion: np.ndarray, names) -> dict:
     }
 
 
-def measure_semantics(root: Path, sequences, stride: int, checkpoint, device) -> dict:
-    provider = WaffleIronSemanticProvider(checkpoint, device=device)
+def measure_semantics(
+    root: Path, sequences, stride: int, checkpoint, device, spacing_m
+) -> dict:
+    provider = WaffleIronSemanticProvider(
+        checkpoint, device=device, point_spacing_m=spacing_m
+    )
     veyra_names = [str(i) for i in range(VEYRA_CLASSES)]
     totals: dict = {}
     seconds = []
@@ -134,6 +139,7 @@ def measure_semantics(root: Path, sequences, stride: int, checkpoint, device) ->
     p50, p95 = np.percentile(seconds[1:] or seconds, [50, 95])
     report["inference_seconds"] = {
         "device": provider.execution_device,
+        "point_spacing_m": provider.point_spacing_m,
         "host": platform.platform(),
         "calls": len(seconds),
         "p50": round(float(p50), 3),
@@ -225,11 +231,22 @@ def main() -> None:
         default=Path("data/cache/models/scalr-plus-panda64/ckpt_last.pth"),
     )
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--spacing",
+        type=float,
+        default=POINT_SPACING_M,
+        help="semantics: metres below which points are merged",
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.task == "semantics":
         report = measure_semantics(
-            args.root, args.sequences, args.stride, args.checkpoint, args.device
+            args.root,
+            args.sequences,
+            args.stride,
+            args.checkpoint,
+            args.device,
+            args.spacing,
         )
     else:
         report = measure_motion(args.root, args.raw_root, args.sequences, args.warmup)

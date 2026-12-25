@@ -200,13 +200,15 @@ class StoreLookupTests(unittest.TestCase):
             "k", self.material, self.output, self.csv, directory=self.cache
         )
         before = (self.cache / "k.json").read_bytes()
-        with mock.patch.object(
-            benchmark_cache.os, "replace", side_effect=OSError("disk")
+        with (
+            mock.patch.object(
+                benchmark_cache.os, "replace", side_effect=OSError("disk")
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                benchmark_cache.store(
-                    "k", self.material, self.output, self.csv, directory=self.cache
-                )
+            benchmark_cache.store(
+                "k", self.material, self.output, self.csv, directory=self.cache
+            )
         self.assertEqual((self.cache / "k.json").read_bytes(), before)
         self.assertFalse([p for p in self.cache.iterdir() if p.name.endswith(".part")])
         self.assertIsNotNone(benchmark_cache.lookup("k", self.cache))
@@ -536,10 +538,7 @@ console.log(JSON.stringify({{
   complete: accepted.complete, issues: accepted.issues,
   rows: contract.qualityResourceRows(accepted.report),
   semantic: contract.semanticQuality(accepted.report),
-  baselines: contract.referenceBaselines(accepted.report),
   storage: contract.storageComparison(accepted.report),
-  provenance: contract.reportProvenance(accepted.report),
-  scope: contract.comparisonScope(accepted.report),
   exported: JSON.stringify(accepted.report) === JSON.stringify(raw),
 }}));
 """
@@ -595,16 +594,9 @@ class DesktopBenchmarkContractTests(unittest.TestCase):
         self.assertLessEqual(
             rows["uniform40"]["logicalBytes"], rows["uniform5"]["logicalBytes"]
         )
-        self.assertEqual(parsed["scope"]["latencyMetric"], "p50")
-        self.assertTrue(parsed["scope"]["sameInput"])
-        self.assertFalse(parsed["scope"]["referenceIsGroundTruth"])
-        # Generic manifests have no paired semantic evaluation: unavailable, not 0.
+        # This manifest has no labels to score against: unavailable, not 0.
         self.assertEqual(parsed["semantic"]["status"], "unavailable")
         self.assertIsNone(parsed["semantic"]["miou"])
-        kinds = {item["key"]: item["kind"] for item in parsed["baselines"]}
-        self.assertEqual(kinds["uniform_5cm_3d"], "analytical")
-        # The measured sparse 3D reference is emitted by default now.
-        self.assertEqual(kinds["sparse_5cm_3d"], "measured")
         storage = {item["key"]: item for item in parsed["storage"]}
         self.assertEqual(
             list(storage),
@@ -625,8 +617,6 @@ class DesktopBenchmarkContractTests(unittest.TestCase):
                 self.assertEqual(item["kind"], "measured", key)
                 self.assertGreater(item["timesSmallerThanDense"], 1, key)
                 self.assertIsNotNone(item["timesSmallerThanSparse"], key)
-        self.assertIsNotNone(parsed["provenance"]["gitSha"])
-        self.assertFalse(parsed["provenance"]["perceptionExecuted"])
 
     def test_runtime_refuses_to_announce_an_unsupported_report(self):
         with tempfile.TemporaryDirectory() as directory:

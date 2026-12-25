@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from .config import config_digest
 from .replay_cache import (
@@ -17,7 +17,6 @@ from .replay_cache import (
 )
 from .visualization import pack_visualization
 
-
 # Display-cell selection the mapper used when the cache was built. Caches
 # from before recent-scan selection hold a nearest-N disc (or a coarse fold)
 # of cells and must be rebuilt rather than replayed.
@@ -27,7 +26,11 @@ CELL_SELECTION = "recent-v1"
 def cache_directory() -> Path:
     """Keep generated data outside the installed, read-only app bundle."""
     configured = os.environ.get("VEYRA_REPLAY_CACHE_DIR")
-    return Path(configured).expanduser() if configured else Path.home() / ".cache" / "veyra" / "replays"
+    return (
+        Path(configured).expanduser()
+        if configured
+        else Path.home() / ".cache" / "veyra" / "replays"
+    )
 
 
 def cache_path(config: dict, frames: int, directory: Path | None = None) -> Path:
@@ -66,12 +69,19 @@ def prepare(
     path: Path,
     progress: Callable[[int, int], None],
     cancelled: Callable[[], bool],
+    present: Callable[[dict, bytes], None] | None = None,
 ) -> Path:
-    """Run the real mapper once per frame, then atomically publish its cache."""
+    """Run the real mapper once per frame, then atomically publish its cache.
+
+    ``present`` receives each finished frame, so a viewer can show the map
+    being built instead of a progress bar alone.
+    """
     from .service import ProductRuntime
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + f".{os.getpid()}-{threading.get_ident()}.part")
+    temporary = path.with_name(
+        path.name + f".{os.getpid()}-{threading.get_ident()}.part"
+    )
     if temporary.exists():
         temporary.unlink()
     runtime = ProductRuntime(repo)
@@ -104,14 +114,22 @@ def prepare(
         for index in range(frames):
             if cancelled():
                 raise RuntimeError("replay preparation cancelled")
-            frame = runtime.session.frame_payload(index, budget=point_budget, binary=True)
+            frame = runtime.session.frame_payload(
+                index, budget=point_budget, binary=True
+            )
             if frame["map"].get("status") != "available":
-                raise RuntimeError("mapper: " + frame["map"].get("reason", "map unavailable"))
+                raise RuntimeError(
+                    "mapper: " + frame["map"].get("reason", "map unavailable")
+                )
             if frame.get("pipeline_status", {}).get("semantic") == "unavailable":
-                raise RuntimeError("semantic provider unavailable during replay preparation")
+                raise RuntimeError(
+                    "semantic provider unavailable during replay preparation"
+                )
             cells = runtime.session.map_cells_binary(budget=cell_budget)
             if cells.get("status") != "available":
-                raise RuntimeError("mapper: " + cells.get("reason", "map visualization unavailable"))
+                raise RuntimeError(
+                    "mapper: " + cells.get("reason", "map visualization unavailable")
+                )
             metadata, payload = pack_visualization(frame, cells, runtime.generation)
             map_payload = frame.get("map", {})
             snapshot = map_payload.get("snapshot", {})
@@ -128,10 +146,14 @@ def prepare(
                     (snapshot.get("levels", {}) or {}).get(str(level))
                     for level in range(4)
                 ],
-                "map_update_ms": latency_ns / 1e6 if isinstance(latency_ns, (int, float)) else None,
+                "map_update_ms": latency_ns / 1e6
+                if isinstance(latency_ns, (int, float))
+                else None,
                 "logical_bytes": metrics.get("logical_map_bytes"),
             }
             writer.add_frame(index, metadata, payload, telemetry=recorded)
+            if present is not None:
+                present({**metadata, "recorded_telemetry": recorded}, payload)
             progress(index + 1, frames)
         writer.close()
         writer = None

@@ -53,7 +53,9 @@ def voxel_downsample(points: np.ndarray, voxel_m: float) -> np.ndarray:
     if len(points) == 0:
         return points
     keys = np.floor(points / voxel_m).astype(np.int64)
-    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    _, inverse, counts = np.unique(
+        keys, axis=0, return_inverse=True, return_counts=True
+    )
     inverse = inverse.reshape(-1)
     sums = np.zeros((len(counts), 3))
     np.add.at(sums, inverse, points)
@@ -75,12 +77,17 @@ def reference_cloud(
     return voxel_downsample(points[inside], voxel_m)
 
 
-def _column(xy: tuple[float, float], low: float, high: float, size: float) -> list[tuple]:
+def _column(
+    xy: tuple[float, float], low: float, high: float, size: float
+) -> list[tuple]:
     if not (math.isfinite(low) and math.isfinite(high)) or high < low:
         return []
     slabs = max(1, math.ceil((high - low) / size - 1e-9))
     step = (high - low) / slabs
-    return [(xy[0], xy[1], low + (index + 0.5) * step if step else low) for index in range(slabs)]
+    return [
+        (xy[0], xy[1], low + (index + 0.5) * step if step else low)
+        for index in range(slabs)
+    ]
 
 
 def reconstruct_from_leaves(leaves: Iterable[dict[str, Any]]) -> np.ndarray:
@@ -133,7 +140,12 @@ def _thresholded(
             else (0.0 if precision is not None and recall is not None else None)
         )
         rows.append(
-            {"threshold_m": tau, "precision": precision, "recall": recall, "fscore": fscore}
+            {
+                "threshold_m": tau,
+                "precision": precision,
+                "recall": recall,
+                "fscore": fscore,
+            }
         )
     return rows
 
@@ -182,7 +194,8 @@ def reconstruction_report(
                 "completion_mean_m": band_comp["mean_m"],
                 "chamfer_l1_m": (
                     (band_acc["mean_m"] + band_comp["mean_m"]) / 2
-                    if band_acc["mean_m"] is not None and band_comp["mean_m"] is not None
+                    if band_acc["mean_m"] is not None
+                    and band_comp["mean_m"] is not None
                     else None
                 ),
             }

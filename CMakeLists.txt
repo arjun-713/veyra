@@ -4,6 +4,8 @@ project(veyra LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# The shipped programs must run on a Windows PC without the Visual C++ runtime.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(BUILD_TESTING "Build tests" ON)
 option(VEYRA_BUILD_APPS "Build apps" ON)

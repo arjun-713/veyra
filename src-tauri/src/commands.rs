@@ -130,6 +130,22 @@ pub async fn runtime_shutdown(app: tauri::AppHandle) -> Result<Value, String> {
     request(app, "shutdown", json!({})).await
 }
 
+/// One scan of the finished map, by position, as a raw aligned VYRA packet.
+#[tauri::command]
+pub async fn read_replay_frame(
+    position: u32,
+    app: tauri::AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        app.state::<crate::replay_frames::ReplayFrames>()
+            .read(position)
+            .map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|error| format!("saved map worker failed: {error}"))?
+}
+
 /// Opt in to lightweight ready events and the bounded raw visualization mailbox.
 #[tauri::command]
 pub async fn runtime_visualization_transport(
@@ -185,6 +201,7 @@ fn validated_dataset_root(root: &str) -> Result<PathBuf, String> {
         return Err("dataset root must be an existing directory".to_owned());
     }
     path.canonicalize()
+        .map(crate::plain_path)
         .map_err(|error| format!("cannot resolve dataset directory: {error}"))
 }
 

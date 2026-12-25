@@ -37,7 +37,6 @@ export function fraction(value: unknown): number | null {
 }
 
 const text = (value: unknown): string | null => typeof value === 'string' && value.length > 0 ? value : null;
-const bool = (value: unknown): boolean | null => typeof value === 'boolean' ? value : null;
 
 /**
  * Validate a report before it reaches any view. Throws for input that is not
@@ -72,61 +71,6 @@ export function acceptBenchmarkReport(value: unknown, origin: ReportOrigin): Acc
   return {report, origin, complete, issues, migratedFrom};
 }
 
-export interface ReportProvenance {
-  gitSha: string | null;
-  workingTreeDirty: boolean | null;
-  sourceStateSha256: string | null;
-  timestampUtc: string | null;
-  buildType: string | null;
-  compiler: string | null;
-  processor: string | null;
-  os: string | null;
-  machine: string | null;
-  memoryBytes: number | null;
-  perceptionExecuted: boolean | null;
-  modelCheckpointSha256: string | null;
-  selectionDigest: string | null;
-  configDigest: string | null;
-  frameStart: number | null;
-  frameCount: number | null;
-  repetitions: number | null;
-  warmupFrames: number | null;
-  latencySamples: number | null;
-  p95Reliable: boolean | null;
-  p99Reliable: boolean | null;
-}
-
-export function reportProvenance(report: Json | null): ReportProvenance {
-  const provenance = isObject(report?.provenance) ? report!.provenance : {};
-  const hardware = isObject(provenance.hardware) ? provenance.hardware : {};
-  const range = isObject(provenance.frame_range) ? provenance.frame_range : {};
-  const samples = isObject(provenance.sample_adequacy?.stage_latency_samples_per_policy)
-    ? provenance.sample_adequacy.stage_latency_samples_per_policy : {};
-  return {
-    gitSha: text(provenance.git_sha),
-    workingTreeDirty: bool(provenance.working_tree_dirty),
-    sourceStateSha256: text(provenance.source_state_sha256),
-    timestampUtc: text(provenance.timestamp_utc),
-    buildType: text(provenance.build_type),
-    compiler: text(provenance.compiler),
-    processor: text(hardware.processor),
-    os: text(hardware.os),
-    machine: text(hardware.machine),
-    memoryBytes: nonNegative(hardware.physical_memory_bytes),
-    perceptionExecuted: bool(provenance.perception_executed),
-    modelCheckpointSha256: text(provenance.model_checkpoint_sha256),
-    selectionDigest: text(provenance.selection_digest),
-    configDigest: text(provenance.config_digest),
-    frameStart: nonNegative(range.start),
-    frameCount: nonNegative(range.count ?? report?.input_frames),
-    repetitions: nonNegative(provenance.repetitions),
-    warmupFrames: nonNegative(provenance.warmup_frames),
-    latencySamples: nonNegative(samples.samples),
-    p95Reliable: bool(samples.p95_reliable),
-    p99Reliable: bool(samples.p99_reliable),
-  };
-}
-
 export interface SemanticBin {minM: number | null; maxM: number | null; miou: number | null; accuracy: number | null; points: number | null}
 export interface SemanticQuality {
   status: 'measured' | 'unavailable';
@@ -149,51 +93,21 @@ export function semanticQuality(report: Json | null): SemanticQuality {
   if (quality.status !== 'measured' || !isObject(quality.overall)) {
     return {status: 'unavailable', reason: text(quality.reason) ?? 'semantic evaluation was not recorded in this report', miou: null, accuracy: null, points: null, reference: null, source, groundTruth, bins: []};
   }
+  // Points without a label have no right answer. Reports from before `labelled` count them as misses.
+  const score = (value: Json) => {
+    const from: Json = isObject(value.labelled) ? value.labelled : value;
+    return {miou: fraction(from.miou), accuracy: fraction(from.accuracy), points: nonNegative(from.points)};
+  };
   const bins = Array.isArray(quality.range_bins) ? quality.range_bins.filter(isObject).map(bin => ({
-    minM: finite(bin.min_m), maxM: finite(bin.max_m), miou: fraction(bin.miou), accuracy: fraction(bin.accuracy), points: nonNegative(bin.points),
+    minM: finite(bin.min_m), maxM: finite(bin.max_m), ...score(bin),
   })) : [];
   return {
-    status: 'measured', reason: null,
-    miou: fraction(quality.overall.miou), accuracy: fraction(quality.overall.accuracy), points: nonNegative(quality.overall.points),
+    status: 'measured', reason: null, ...score(quality.overall),
     reference: text(quality.reference), source, groundTruth, bins,
   };
 }
 
 export type EvidenceKind = 'measured' | 'analytical' | 'unavailable';
-export interface ReferenceBaseline {key: string; label: string; kind: EvidenceKind; detail: string; bytes: number | null; cells: number | null}
-
-/**
- * Reference representations beside the four policies. The dense 3D grid is an
- * analytical estimate (never allocated or timed); a measured sparse 3D leg is
- * only shown when the report actually contains one.
- */
-export function referenceBaselines(report: Json | null): ReferenceBaseline[] {
-  const baselines = isObject(report?.reference_baselines) ? report!.reference_baselines : {};
-  const dense = isObject(baselines.uniform_5cm_3d) ? baselines.uniform_5cm_3d : null;
-  const fine = isObject(baselines.uniform_5cm_2d) ? baselines.uniform_5cm_2d : null;
-  const measured3d = Object.entries(isObject(report?.policies) ? report!.policies : {})
-    .find(([, policy]) => isObject(policy) && policy.adapter?.suite === 'reference');
-  const rows: ReferenceBaseline[] = [];
-  rows.push(dense && dense.status === 'analytical_only'
-    ? {key: 'uniform_5cm_3d', label: 'Dense 5 cm 3D grid (stream bounds)', kind: 'analytical', detail: text(dense.warning) ?? 'memory estimate only; not allocated or timed', bytes: nonNegative(dense.estimated_dense_bytes), cells: nonNegative(dense.dense_voxel_count)}
-    : {key: 'uniform_5cm_3d', label: 'Dense 5 cm 3D grid', kind: 'unavailable', detail: 'not recorded in this report', bytes: null, cells: null});
-  const sparse = isObject(baselines.sparse_5cm_3d) && baselines.sparse_5cm_3d.status === 'measured' ? baselines.sparse_5cm_3d : null;
-  if (sparse) {
-    const basis = isObject(sparse[sparse.comparison_basis]) ? sparse[sparse.comparison_basis] : sparse.final_window;
-    rows.push({key: 'sparse_5cm_3d', label: 'Measured sparse 3D baseline', kind: 'measured', detail: 'occupied 5 cm voxels on the same stream; bytes accounted per voxel', bytes: nonNegative(basis?.logical_bytes), cells: nonNegative(basis?.occupied_voxels)});
-  } else if (measured3d) {
-    const [key, policy] = measured3d;
-    const run = Array.isArray(policy.runs) ? policy.runs.at(-1) : null;
-    rows.push({key, label: 'Measured sparse 3D baseline', kind: 'measured', detail: 'executed on the same selection', bytes: nonNegative(run?.metrics?.memory?.logical_map_bytes ?? policy.aggregate?.logical_map_bytes), cells: null});
-  } else {
-    rows.push({key: 'measured_3d', label: 'Measured sparse 3D baseline', kind: 'unavailable', detail: 'not executed by this benchmark run', bytes: null, cells: null});
-  }
-  if (fine?.status === 'executed_as_fine_reference') {
-    rows.push({key: 'uniform_5cm_2d', label: 'Uniform5 quality reference', kind: 'measured', detail: 'observed 5 cm support from the identical stream; not surveyed ground truth', bytes: null, cells: nonNegative(fine.reference_bins)});
-  }
-  return rows;
-}
-
 export type StorageKey = 'dense_3d' | 'sparse_3d' | PublicPolicy;
 export interface StorageRow {
   key: StorageKey;
@@ -371,191 +285,10 @@ export function qualityResourceRows(report: Json | null): QualityResourceRow[] {
   });
 }
 
-export interface ComparisonScope {
-  status: 'measured' | 'partial' | 'unavailable';
-  sameInput: boolean | null;
-  inputDigests: Record<string, string>;
-  dataset: string | null;
-  sequence: string | null;
-  frameStart: number | null;
-  frameCount: number | null;
-  latencyMetric: 'p95' | 'p50';
-  referenceIsGroundTruth: boolean | null;
-}
-
-export function comparisonScope(report: Json | null): ComparisonScope {
-  const table = isObject(report?.quality_resource) ? report!.quality_resource : {};
-  const provenance = reportProvenance(report);
-  const digests = isObject(table.input_stream_digests)
-    ? Object.fromEntries(Object.entries(table.input_stream_digests).filter(([, digest]) => typeof digest === 'string')) as Record<string, string>
-    : {};
-  const rows = qualityResourceRows(report);
-  const allP95 = rows.every(row => row.p95Reliable);
-  const inputDigestValues = PUBLIC_POLICIES.map(policy => digests[policy]);
-  const allInputDigestsPresent = inputDigestValues.every(digest => typeof digest === 'string' && digest.length > 0);
-  const inputDigestsMatch = allInputDigestsPresent && inputDigestValues.every(digest => digest === inputDigestValues[0]);
-  const sameInputClaim = bool(table.same_input_for_all_policies);
-  const sameInput = sameInputClaim === false
-    ? false
-    : sameInputClaim === true && inputDigestsMatch
-      ? true
-      : sameInputClaim === true && allInputDigestsPresent
-        ? false
-        : null;
-  return {
-    status: table.status === 'measured' || table.status === 'partial' ? table.status : 'unavailable',
-    sameInput,
-    inputDigests: digests,
-    dataset: text(report?.dataset), sequence: text(report?.sequence),
-    frameStart: provenance.frameStart ?? nonNegative(report?.start), frameCount: provenance.frameCount,
-    latencyMetric: allP95 && (table.latency_plot_metric === 'map_update_p95_ms' || !table.latency_plot_metric) ? 'p95' : 'p50',
-    referenceIsGroundTruth: bool(table.reference?.is_ground_truth),
-  };
-}
-
 export function percent(value: number | null, decimals = 1): string {
   return value === null ? '—' : `${(value * 100).toLocaleString(undefined, {maximumFractionDigits: decimals})}%`;
 }
 
 export function mebibytes(bytes: number | null, decimals = 1): string {
   return bytes === null ? '—' : `${(bytes / 1048576).toLocaleString(undefined, {maximumFractionDigits: decimals})} MB`;
-}
-
-export function millis(value: number | null, decimals = 2): string {
-  return value === null ? '—' : `${value.toLocaleString(undefined, {maximumFractionDigits: decimals})} ms`;
-}
-
-export function millimetres(metres: number | null, decimals = 1): string {
-  return metres === null ? '—' : `${(metres * 1000).toLocaleString(undefined, {maximumFractionDigits: decimals})} mm`;
-}
-
-/** Normalize benchmark lifecycle states; the runtime reports failures as `error`. */
-export function benchmarkLifecycle(state: unknown): 'idle' | 'running' | 'loading' | 'complete' | 'failed' | 'cancelled' {
-  if (state === 'running' || state === 'loading' || state === 'complete' || state === 'cancelled') return state;
-  if (state === 'error' || state === 'failed') return 'failed';
-  return 'idle';
-}
-
-export type TradeoffResource = 'memory' | 'latency';
-export type TradeoffMetric = 'heightAccuracy' | 'completion' | 'surfaceChamfer';
-export interface ParetoView {available: boolean; frontier: PublicPolicy[]; reason: string}
-const PARETO_METRIC = {heightAccuracy: 'height_accuracy', completion: 'completion', surfaceChamfer: 'chamfer'} as const;
-
-/**
- * The producer's two-objective frontier for one plot. It is only offered when
- * the comparison is fully measured on identical input, so an incomplete report
- * never yields a manufactured frontier.
- */
-export function paretoFrontier(report: Json | null, resource: TradeoffResource, metric: TradeoffMetric): ParetoView {
-  const scope = comparisonScope(report);
-  if (scope.status !== 'measured' || scope.sameInput !== true) {
-    return {available: false, frontier: [], reason: scope.sameInput === false ? 'policies did not consume identical input' : 'the comparison is partial'};
-  }
-  const entry = report?.quality_resource?.pareto?.[`${resource}_vs_${PARETO_METRIC[metric]}`];
-  if (!isObject(entry) || !Array.isArray(entry.frontier) || (Array.isArray(entry.unavailable) && entry.unavailable.length)) {
-    return {available: false, frontier: [], reason: 'the report has no complete frontier for this plot'};
-  }
-  const frontier = entry.frontier.filter((policy: unknown): policy is PublicPolicy => PUBLIC_POLICIES.includes(policy as PublicPolicy));
-  return {available: true, frontier, reason: ''};
-}
-
-export const BENCHMARK_DEFAULT_FRAMES = 110;
-export const BENCHMARK_DEFAULT_WARMUP = 10;
-export const BENCHMARK_DEFAULT_REPETITIONS = 3;
-export const BENCHMARK_MAX_REPETITIONS = 20;
-/** Nearest-rank tail gates shared with the harness: p95 >= 20, p99 >= 100. */
-export const TAIL_SAMPLE_GATES = {p95: 20, p99: 100} as const;
-
-export interface BenchmarkInput {frames: number | null; warmup: number | null; repetitions: number | null}
-export interface BenchmarkPlan {
-  count: number; warmup: number; repetitions: number; sequenceFrames: number;
-  measured: number; p95Reliable: boolean; p99Reliable: boolean; hint: string;
-}
-
-/**
- * Frames the benchmark may select: the whole dataset sequence. The benchmark
- * replays the dataset itself, so it is not bound by the playback preview
- * frame limit. Older runtimes that do not report `sequence_frames` fall back
- * to the session frame count.
- */
-export function benchmarkSequenceFrames(status: Json): number | null {
-  const frames = nonNegative(status?.sequence_frames) ?? nonNegative(status?.frames);
-  return frames === null || frames < 1 ? null : Math.floor(frames);
-}
-
-const whole = (value: number | null, fallback: number) => value === null || !Number.isFinite(value) ? fallback : Math.floor(value);
-
-/**
- * The validated request the Evaluation controls send. Frames default to
- * min(110, sequence), warm-up to 10 and repetitions to 3; each is clamped to
- * what the runtime accepts (frames <= sequence, warm-up < frames,
- * repetitions 1-20). Measured samples per policy = (frames - warm-up) x reps.
- */
-export function benchmarkPlan(input: BenchmarkInput, sequenceFrames: number | null): BenchmarkPlan | null {
-  if (sequenceFrames === null || sequenceFrames < 1) return null;
-  const count = Math.max(1, Math.min(sequenceFrames, whole(input.frames, Math.min(BENCHMARK_DEFAULT_FRAMES, sequenceFrames))));
-  const warmup = Math.max(0, Math.min(count - 1, whole(input.warmup, BENCHMARK_DEFAULT_WARMUP)));
-  const repetitions = Math.max(1, Math.min(BENCHMARK_MAX_REPETITIONS, whole(input.repetitions, BENCHMARK_DEFAULT_REPETITIONS)));
-  const measured = (count - warmup) * repetitions;
-  const p95Reliable = measured >= TAIL_SAMPLE_GATES.p95, p99Reliable = measured >= TAIL_SAMPLE_GATES.p99;
-  const gate = p99Reliable ? 'p95 and p99 are reliable'
-    : p95Reliable ? `p99 stays descriptive (needs ${TAIL_SAMPLE_GATES.p99})`
-    : `p95 and p99 stay descriptive (need ${TAIL_SAMPLE_GATES.p95} / ${TAIL_SAMPLE_GATES.p99})`;
-  const hint = `(${count} − ${warmup}) × ${repetitions} = ${measured} measured samples per policy · ${gate}. `
-    + `p95 needs ≥${TAIL_SAMPLE_GATES.p95} and p99 ≥${TAIL_SAMPLE_GATES.p99} measured samples per policy. `
-    + `Frames 0–${count - 1} of ${sequenceFrames} in this sequence; every policy replays the same frames.`;
-  return {count, warmup, repetitions, sequenceFrames, measured, p95Reliable, p99Reliable, hint};
-}
-
-const PROGRESS_POLICY_LABELS: Record<PublicPolicy, string> = {uniform5: 'Uniform 5 cm', uniform40: 'Uniform 40 cm', distance_lod: 'Distance LOD', utility_lod: 'Utility LOD'};
-
-/** One-line description of a running benchmark from its runtime progress event. */
-export function benchmarkProgressText(event: Json | null): string {
-  const plan = event?.plan, progress = event?.progress;
-  const scope = isObject(plan) ? `${plan.count} frames × ${plan.repetitions} repetitions × ${plan.policies ?? 4} policies` : 'four policies';
-  if (!isObject(progress)) return `Starting · ${scope}`;
-  if (progress.phase === 'staging') return `Running perception and staging frames ${progress.frame ?? 0}/${progress.frames ?? '?'} · ${scope}`;
-  if (progress.phase === 'policy') {
-    const label = PROGRESS_POLICY_LABELS[progress.policy as PublicPolicy] ?? String(progress.policy);
-    return `${label} · repetition ${progress.repetition}/${progress.repetitions} · run ${progress.run}/${progress.runs} · ${scope}`;
-  }
-  if (progress.phase === 'report') return `Writing the report · ${scope}`;
-  return scope;
-}
-
-/** Elapsed wall time as m:ss. */
-export function elapsedText(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-}
-
-export interface BenchmarkCacheInfo {
-  hit: true;
-  key: string | null;
-  measuredAt: string | null;
-  host: string | null;
-  processor: string | null;
-}
-
-/**
- * Cache provenance of a benchmark completion event. Only a runtime-declared
- * cache hit yields a value; a fresh measurement (or an event without cache
- * fields) returns null so it can never be mislabelled as cached.
- */
-export function benchmarkCacheInfo(event: unknown): BenchmarkCacheInfo | null {
-  if (!isObject(event) || !isObject(event.cache) || event.cache.hit !== true) return null;
-  return {hit: true, key: text(event.cache.key), measuredAt: text(event.cache.measured_at), host: text(event.cache.host), processor: text(event.cache.processor)};
-}
-
-function measuredTime(value: string): string {
-  const time = Date.parse(value);
-  return Number.isFinite(time) ? new Date(time).toISOString().replace('T', ' ').replace(/\.\d+Z$|Z$/, ' UTC') : value;
-}
-
-/** "CACHED · measured <UTC time> on <host> (<cpu>)" — never a fresh-measurement label. */
-export function cachedReportLabel(info: BenchmarkCacheInfo | null): string | null {
-  if (!info) return null;
-  const when = info.measuredAt ? `measured ${measuredTime(info.measuredAt)}` : 'measured at an unrecorded time';
-  const where = info.host && info.processor ? `${info.host} (${info.processor})` : info.host ?? info.processor;
-  return `CACHED · ${when}${where ? ` on ${where}` : ''}`;
 }
