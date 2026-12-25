@@ -60,6 +60,8 @@ jobs:
             py="$RUNNER_TEMP/veyra-python/bin/python3"
           fi
           "$py" -m pip install --disable-pip-version-check -r requirements.txt
+          # The Rust tests start the real runtime, so they need these packages too.
+          echo "VEYRA_PYTHON=$py" >> "$GITHUB_ENV"
           python scripts/stage_tauri_backend.py \
             --repo . \
             --output src-tauri/resources/backend \
@@ -70,12 +72,7 @@ jobs:
       - name: Open, build and play a recording on localhost
         shell: bash
         run: |
-          if [[ "${{ matrix.platform }}" == "win32" ]]; then
-            py="$RUNNER_TEMP/veyra-python/Scripts/python.exe"
-          else
-            py="$RUNNER_TEMP/veyra-python/bin/python3"
-          fi
-          "$py" -m unittest tests.test_web_server -v
+          "$VEYRA_PYTHON" -m unittest tests.test_web_server -v
       - name: Frontend checks
         working-directory: apps/desktop
         run: |

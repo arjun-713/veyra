@@ -95,7 +95,7 @@
      <div>
       <table class="bars">
        <thead><tr><th>Distance</th><th>Points labelled correctly</th><th class="n">mIoU</th></tr></thead>
-       <tbody>{#each quality.bins.filter(bin=>bin.points) as bin}<tr><td>{bin.minM}{bin.maxM===null?' m +':`–${bin.maxM} m`}</td><td><span class="bar"><i style:width={`${(bin.accuracy??0)*100}%`}></i></span><b>{percent(bin.accuracy)}</b></td><td class="n">{bin.miou?.toFixed(2)??'–'}</td></tr>{/each}</tbody>
+       <tbody>{#each quality.bins.filter(bin=>bin.points) as bin}<tr><td>{bin.minM}{bin.maxM===null?' m +':`–${bin.maxM} m`}</td><td><div><span class="bar"><i style:width={`${(bin.accuracy??0)*100}%`}></i></span><b>{percent(bin.accuracy)}</b></div></td><td class="n">{bin.miou?.toFixed(2)??'–'}</td></tr>{/each}</tbody>
       </table>
      </div>
     {/if}
@@ -156,7 +156,7 @@
  td.n{white-space:nowrap}
  .mine td{font-weight:600;color:var(--accent)}
  .mine small{margin-left:10px}
- .bars td:nth-child(2){display:flex;align-items:center;gap:14px}
+ .bars td div{display:flex;align-items:center;gap:14px}
  .bars td:first-child{white-space:nowrap;font-variant-numeric:tabular-nums}
  .bar{flex:1;height:12px;border-radius:4px;background:#121a23}
  .bar i{display:block;height:100%;border-radius:4px;background:var(--accent)}
