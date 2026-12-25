@@ -152,7 +152,7 @@
  .build progress{width:100%}
  footer .segments{height:60px;align-items:center;padding:0 8px;border-radius:16px}
  .tune{position:relative}
- .tuning{position:absolute;right:0;bottom:calc(100% + 10px);width:272px;padding:16px 18px;display:grid;gap:14px}
+ .tuning{position:absolute;z-index:1;background:var(--panel);right:0;bottom:calc(100% + 10px);width:272px;padding:16px 18px;display:grid;gap:14px}
  .tuning label{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:28px;font-weight:500}
  .tuning label.switch{cursor:pointer}
  .tuning select{background-color:var(--raised);padding:0 30px 0 12px;background-position:right 12px center;font-weight:400}
