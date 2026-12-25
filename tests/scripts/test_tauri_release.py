@@ -339,9 +339,11 @@ class MacosDiskImageTests(unittest.TestCase):
                     output.write_bytes(b"partial")
                     raise subprocess.CalledProcessError(1, args)
 
-            with patch("scripts.package_macos_dmg.subprocess.run", side_effect=run):
-                with self.assertRaises(subprocess.CalledProcessError):
-                    package_dmg(app, output)
+            with (
+                patch("scripts.package_macos_dmg.subprocess.run", side_effect=run),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                package_dmg(app, output)
             self.assertFalse(output.exists())
 
     def test_invalid_bundles_and_existing_images_fail_before_commands(self):

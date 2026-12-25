@@ -43,8 +43,8 @@ required by default. With `require_labels=False`, absent labels produce class
 ```python
 from datasets.semanticposs import SemanticPOSSDataset
 
-dataset = SemanticPOSSDataset('data/raw/semanticposs/dataset')
-for frame in dataset.replay('00', max_range_m=100.0):
+dataset = SemanticPOSSDataset("data/raw/semanticposs/dataset")
+for frame in dataset.replay("00", max_range_m=100.0):
     consume(frame)
 ```
 
@@ -97,7 +97,9 @@ invalid transforms fail closed. Range cropping precedes the pose transform.
 ```python
 from datasets.generic import ManifestDataset
 
-for frame in ManifestDataset('/path/to/export').replay('sequence-01', max_range_m=100.0):
+for frame in ManifestDataset("/path/to/export").replay(
+    "sequence-01", max_range_m=100.0
+):
     consume(frame)
 ```
 

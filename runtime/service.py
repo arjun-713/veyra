@@ -167,7 +167,7 @@ def benchmark_completion_event(output: Path, csv: Path) -> dict:
     if not isinstance(report.get("provenance"), dict) or not isinstance(
         report.get("policies"), dict
     ):
-        raise RuntimeError("benchmark report is missing provenance or policies")
+        raise RuntimeError("benchmark report is missing provenance or policies")  # noqa: TRY004
     provenance = report["provenance"]
     return {
         "type": "benchmark",
@@ -343,7 +343,9 @@ class ProductRuntime:
                 return
             if done == total or done % max(1, total // 100) == 0:
                 self._auto_replay = {
-                    "state": "preparing", "done": done, "frames": total
+                    "state": "preparing",
+                    "done": done,
+                    "frames": total,
                 }
                 self._publish_status()
 
@@ -370,15 +372,25 @@ class ProductRuntime:
                     cancelled.is_set,
                     present,
                 )
-                if generation == self._auto_replay_generation and not cancelled.is_set():
+                if (
+                    generation == self._auto_replay_generation
+                    and not cancelled.is_set()
+                ):
                     self._auto_replay = {
-                        "state": "ready", "frames": frames, "path": str(prepared)
+                        "state": "ready",
+                        "frames": frames,
+                        "path": str(prepared),
                     }
                     self._publish_status()
             except Exception as error:  # noqa: BLE001 - report preparation failure without stopping Live.
-                if generation == self._auto_replay_generation and not cancelled.is_set():
+                if (
+                    generation == self._auto_replay_generation
+                    and not cancelled.is_set()
+                ):
                     self._auto_replay = {
-                        "state": "failed", "frames": frames, "error": str(error)
+                        "state": "failed",
+                        "frames": frames,
+                        "error": str(error),
                     }
                     self._publish_status()
 
@@ -1050,7 +1062,7 @@ class ProductRuntime:
             raise ValueError("invalid hardware profile")
         force = args.get("force", False)
         if not isinstance(force, bool):
-            raise ValueError("benchmark force must be a boolean")
+            raise ValueError("benchmark force must be a boolean")  # noqa: TRY004
         binary = self._benchmark_binary()
         # Everything that can change the measured numbers keys the durable
         # cache; a hit replays the stored report, labelled CACHED, instead of
@@ -1080,8 +1092,9 @@ class ProductRuntime:
                     self.outbox.publish,
                     benchmark_completion_event,
                     self.stopping,
-                    lambda stop: benchmark_cache.present_delay(stop)
-                    and not cancelled.is_set(),
+                    lambda stop: (
+                        benchmark_cache.present_delay(stop) and not cancelled.is_set()
+                    ),
                 )
                 if cancelled.is_set():
                     self.outbox.publish({"type": "benchmark", "state": "cancelled"})

@@ -15,7 +15,8 @@ from pathlib import Path
 
 import yaml
 
-from benchmarks.run_benchmark import _fine_reference_from_snapshot, run as benchmark_run
+from benchmarks.run_benchmark import _fine_reference_from_snapshot
+from benchmarks.run_benchmark import run as benchmark_run
 from benchmarks.utility_hardcore_run import (
     _args,
     _groups,

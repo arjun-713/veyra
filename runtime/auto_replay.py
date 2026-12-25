@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from .config import config_digest
 from .replay_cache import (
@@ -16,7 +16,6 @@ from .replay_cache import (
     digest_mapping,
 )
 from .visualization import pack_visualization
-
 
 # Display-cell selection the mapper used when the cache was built. Caches
 # from before recent-scan selection hold a nearest-N disc (or a coarse fold)

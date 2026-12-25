@@ -54,7 +54,10 @@ def parse_args(argv=None):
     parser.add_argument("--count", type=int, default=488)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument(
-        "--fps", type=int, choices=(10, 15, 30, 60), default=None,
+        "--fps",
+        type=int,
+        choices=(10, 15, 30, 60),
+        default=None,
         help="Match the desktop session playback rate for cache compatibility.",
     )
     parser.add_argument(

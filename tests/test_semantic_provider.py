@@ -776,9 +776,11 @@ class CENetDeviceTests(unittest.TestCase):
                 _random_cenet_checkpoint(directory), threads=1, device="mps"
             )
         points = np.array([[5.0, 0.0, 0.0, 10.0]], np.float32)
-        with mock.patch.object(provider, "_forward", side_effect=RuntimeError("boom")):
-            with self.assertRaisesRegex(RuntimeError, "boom"):
-                provider.infer(points)
+        with (
+            mock.patch.object(provider, "_forward", side_effect=RuntimeError("boom")),
+            self.assertRaisesRegex(RuntimeError, "boom"),
+        ):
+            provider.infer(points)
 
     @unittest.skipUnless(_mps_available(), "torch MPS backend absent")
     def test_real_checkpoint_mps_matches_cpu_on_poss_frame(self):

@@ -446,27 +446,21 @@ class MissingDependencyTests(unittest.TestCase):
         return _approved_config(weights)
 
     def test_missing_dependency_without_flag_raises(self):
-        with TemporaryDirectory() as directory:
-            with _clear_env():
-                os.environ.pop("VEYRA_CENET_CHECKPOINT", None)
-                with mock.patch.dict(
-                    "sys.modules", {"perception.semantic.cenet": None}
-                ):
-                    with self.assertRaises(PerceptionConfigurationError):
-                        PerceptionPipeline.from_config(
-                            self._config_with_weights(directory)
-                        )
+        with TemporaryDirectory() as directory, _clear_env():
+            os.environ.pop("VEYRA_CENET_CHECKPOINT", None)
+            with (
+                mock.patch.dict("sys.modules", {"perception.semantic.cenet": None}),
+                self.assertRaises(PerceptionConfigurationError),
+            ):
+                PerceptionPipeline.from_config(self._config_with_weights(directory))
 
     def test_missing_dependency_with_flag_is_disclosed_gt(self):
-        with TemporaryDirectory() as directory:
-            with _clear_env():
-                os.environ.pop("VEYRA_CENET_CHECKPOINT", None)
-                with mock.patch.dict(
-                    "sys.modules", {"perception.semantic.cenet": None}
-                ):
-                    config = self._config_with_weights(directory)
-                    config["semantic"]["allow_fallback_to_ground_truth"] = True
-                    pipeline = PerceptionPipeline.from_config(config)
+        with TemporaryDirectory() as directory, _clear_env():
+            os.environ.pop("VEYRA_CENET_CHECKPOINT", None)
+            with mock.patch.dict("sys.modules", {"perception.semantic.cenet": None}):
+                config = self._config_with_weights(directory)
+                config["semantic"]["allow_fallback_to_ground_truth"] = True
+                pipeline = PerceptionPipeline.from_config(config)
         self.assertIsInstance(pipeline.semantic_provider, GroundTruthSemanticProvider)
         self.assertIsNone(pipeline.semantic_model_identity)
         self.assertTrue((pipeline.semantic_fallback_reason or "").strip())

@@ -200,13 +200,15 @@ class StoreLookupTests(unittest.TestCase):
             "k", self.material, self.output, self.csv, directory=self.cache
         )
         before = (self.cache / "k.json").read_bytes()
-        with mock.patch.object(
-            benchmark_cache.os, "replace", side_effect=OSError("disk")
+        with (
+            mock.patch.object(
+                benchmark_cache.os, "replace", side_effect=OSError("disk")
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                benchmark_cache.store(
-                    "k", self.material, self.output, self.csv, directory=self.cache
-                )
+            benchmark_cache.store(
+                "k", self.material, self.output, self.csv, directory=self.cache
+            )
         self.assertEqual((self.cache / "k.json").read_bytes(), before)
         self.assertFalse([p for p in self.cache.iterdir() if p.name.endswith(".part")])
         self.assertIsNotNone(benchmark_cache.lookup("k", self.cache))

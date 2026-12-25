@@ -5,6 +5,7 @@ Non-invasive: imports libraries, places one small tensor, runs ≤5 tiny
 forward passes. Prints device facts; exit 0 always (facts, not gates).
 Also captures `nvidia-smi` before/after when available.
 """
+
 import shutil
 import subprocess
 
@@ -47,8 +48,15 @@ print("== nvidia-smi ==")
 if shutil.which("nvidia-smi"):
     print(
         subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,power.draw", "--format=csv"],
-            capture_output=True, text=True, timeout=30, check=False,
+            [
+                "nvidia-smi",
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,power.draw",
+                "--format=csv",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         ).stdout.strip()
     )
 else:

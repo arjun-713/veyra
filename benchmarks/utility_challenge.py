@@ -26,8 +26,8 @@ from benchmarks.utility_hardcore import (
 from datasets.common.taxonomy import (
     DATASET_TAXONOMY_VERSIONS,
     RELLIS_LABELS,
-    SEMANTICKITTI_LABELS,
     SEMANTIC_POSS_LABELS,
+    SEMANTICKITTI_LABELS,
     map_dataset_labels,
 )
 from datasets.rellis import Rellis3DDataset

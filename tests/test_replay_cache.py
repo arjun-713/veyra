@@ -490,7 +490,9 @@ class AutoReplayTests(unittest.TestCase):
                     lambda metadata, payload: shown.append((metadata, payload)),
                 )
                 self.assertEqual(result, path)
-                self.assertEqual([payload for _, payload in shown], [b"first", b"second"])
+                self.assertEqual(
+                    [payload for _, payload in shown], [b"first", b"second"]
+                )
                 self.assertIn("recorded_telemetry", shown[0][0])
                 self.assertEqual(progress, [(1, 2), (2, 2)])
                 self.assertEqual(builder.session.frame_payload.call_count, 2)

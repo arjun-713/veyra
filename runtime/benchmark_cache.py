@@ -17,9 +17,9 @@ import os
 import platform
 import subprocess
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
 
 from .config import POLICIES
 
@@ -87,7 +87,9 @@ def repo_commit(repo: Path) -> dict:
         "git_sha": sha,
         "dirty": None if status is None else bool(status),
         # A dirty result-affecting tree only matches itself: hash its diff.
-        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest() if diff is not None else None,
+        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()
+        if diff is not None
+        else None,
     }
 
 
@@ -136,7 +138,9 @@ def key_material(
 
 def cache_key(material: dict) -> str:
     return hashlib.sha256(
-        json.dumps(material, sort_keys=True, separators=(",", ":"), default=str).encode()
+        json.dumps(
+            material, sort_keys=True, separators=(",", ":"), default=str
+        ).encode()
     ).hexdigest()
 
 
@@ -208,7 +212,9 @@ def store(
     root.mkdir(parents=True, exist_ok=True)
     report_path, csv_path, meta_path = _paths(key, root)
     _atomic_write(report_path, raw)
-    csv_raw = Path(csv).read_bytes() if csv is not None and Path(csv).is_file() else None
+    csv_raw = (
+        Path(csv).read_bytes() if csv is not None and Path(csv).is_file() else None
+    )
     if csv_raw is not None:
         _atomic_write(csv_path, csv_raw)
     provenance = report.get("provenance") or {}
@@ -274,7 +280,9 @@ def cache_descriptor(entry: dict) -> dict:
     }
 
 
-def present_delay(stopping: threading.Event, seconds: float = PRESENTATION_DELAY_S) -> bool:
+def present_delay(
+    stopping: threading.Event, seconds: float = PRESENTATION_DELAY_S
+) -> bool:
     """Wait the presentation delay; False when the runtime is shutting down."""
     return not stopping.wait(seconds)
 
@@ -294,7 +302,13 @@ def serve_cached(
     try:
         event = completion(report, csv)
     except Exception as error:  # noqa: BLE001 - worker boundary reports cache failure.
-        publish({"type": "benchmark", "state": "error", "error": f"cached benchmark report is unusable: {error}"})
+        publish(
+            {
+                "type": "benchmark",
+                "state": "error",
+                "error": f"cached benchmark report is unusable: {error}",
+            }
+        )
         return
     event["cache"] = cache_descriptor(entry)
     publish(event)
