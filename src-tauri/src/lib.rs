@@ -5,6 +5,7 @@ mod control_host;
 mod desktop_control;
 #[cfg(test)]
 mod packaged_e2e;
+mod replay_frames;
 pub mod supervisor;
 mod telemetry;
 mod visualization_transport;
@@ -57,6 +58,7 @@ pub fn run() {
             let startup_diagnostic = control.startup_diagnostic().map(str::to_owned);
             app.manage(Mutex::new(control));
             app.manage(BenchmarkArtifacts::default());
+            app.manage(replay_frames::ReplayFrames::default());
             app.manage(visualization_transport::VisualizationTransport::default());
             let event_pump = EventPump::new();
             spawn_event_pump(app.handle().clone(), Arc::clone(&event_pump.running));
@@ -89,6 +91,7 @@ pub fn run() {
             commands::runtime_shutdown,
             commands::runtime_visualization_transport,
             commands::take_visualization,
+            commands::read_replay_frame,
         ]);
     let app = builder
         .build(tauri::generate_context!())
@@ -132,6 +135,9 @@ fn spawn_event_pump(app_handle: tauri::AppHandle, running: Arc<AtomicBool>) {
                             if let Some(artifacts) = app_handle.try_state::<BenchmarkArtifacts>() {
                                 artifacts.observe(&payload);
                             }
+                            app_handle
+                                .state::<replay_frames::ReplayFrames>()
+                                .observe(&payload);
                             let _ = app_handle.emit(channel, payload);
                         }
                         Ok(None) => {}

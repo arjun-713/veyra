@@ -17,6 +17,13 @@ export function decodeDesktopVisualization(buffer:ArrayBuffer):WireFrame|null{
  return {metadata,payload};
 }
 
+/** One scan of a finished map; unlike the mailbox, it is never empty. */
+export async function readSavedFrame(read:()=>Promise<ArrayBuffer>):Promise<WireFrame>{
+ const frame=decodeDesktopVisualization(await read());
+ if(!frame)throw new Error('The saved map is missing a scan. Build the map again.');
+ return frame;
+}
+
 interface ReceiverOptions {
  pull:()=>Promise<ArrayBuffer>;
  schedule:(callback:()=>void)=>number;

@@ -80,7 +80,7 @@ test('playing keeps the GPU buffers and gathers the scans into one map',{skip:!c
 
 test('every view draws without errors',{skip:!chrome,timeout:15000},async()=>{
  await evaluate('canvasProbe.present(0)');
- for(const view of ['scan','drivable','moving','detail','height','objects'])await evaluate(`canvasProbe.set({view:"${view}"})`);
+ for(const view of ['scan','drivable','moving','detail','height','objects'])for(const outlines of [true,false])await evaluate(`canvasProbe.set({view:"${view}",outlines:${outlines},rings:${outlines}})`);
  assert.deepEqual(errors,[]);
 });
 
@@ -94,9 +94,20 @@ test('follow stays behind the vehicle; a click inspects, a drag takes over',{ski
  await mouse('mousePressed',spot);await mouse('mouseReleased',spot,0);await evaluate('canvasProbe.settle()');
  let now=await evaluate('canvasProbe.read()');
  assert.equal(now.mode,'follow');
- assert.ok(now.picked&&Math.abs(now.picked[1]-3.05)<.01,`picked ${now.picked}`);
+ assert.ok(now.picked&&Math.abs(-now.picked.z-3.05)<.01,`picked ${now.picked}`);
  await mouse('mousePressed',[300,300]);await mouse('mouseMoved',[360,320]);await mouse('mouseReleased',[360,320],0);
  now=await evaluate('canvasProbe.settle().then(()=>canvasProbe.read())');
  assert.equal(now.mode,'free');
+ assert.deepEqual(errors,[]);
+});
+
+test('a finished map plays every scan in order, and the camera glides between them',{skip:!chrome,timeout:20000},async()=>{
+ await evaluate('canvasProbe.clear()');await evaluate('canvasProbe.set({camera:"follow",view:"objects"})');
+ const {seen,steps}=await evaluate('canvasProbe.open(30,15)');
+ assert.deepEqual(seen.slice(0,30),Array.from({length:30},(_,i)=>i));
+ // Past the jump to the start and the first scans: every refresh moves on.
+ const moving=steps.slice(20,-2),still=moving.filter((step:number)=>step<.02).length;
+ assert.ok(still<=moving.length*.05,`${still} of ${moving.length} refreshes stood still`);
+ await evaluate('canvasProbe.clear()');
  assert.deepEqual(errors,[]);
 });

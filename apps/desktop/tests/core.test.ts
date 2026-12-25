@@ -85,20 +85,19 @@ describe('session', () => {
   });
   test('frame acceptance rejects an overlapping binary layout',()=>{
    const frame={metadata:{schema_version:3,generation:1,index:0,points:{offset:0,count:1,stride:68},cells:{offset:0,count:1,stride:68}},payload:new Uint8Array(136)};
-   assert.throws(()=>acceptFrame(frame,null),/overlap/);
+   assert.throws(()=>acceptFrame(frame),/overlap/);
   });
   test('frame acceptance validates bytes and allows backward seek with a newer generation',()=>{
    const metadata={schema_version:3,generation:2,index:1,points:{offset:0,count:1,stride:68},cells:{offset:68,count:0,stride:68}};
    const next={metadata,payload:new Uint8Array(68)};
-   assert.equal(acceptFrame(next,{metadata:{generation:1,index:99},payload:new Uint8Array()}),true);
-   assert.equal(acceptFrame(next,{metadata:{generation:3,index:1},payload:new Uint8Array()}),false);
-   assert.throws(()=>acceptFrame({...next,payload:new Uint8Array(4)},null),/bounds/);
+   assert.doesNotThrow(()=>acceptFrame(next));
+   assert.throws(()=>acceptFrame({...next,payload:new Uint8Array(4)}),/bounds/);
   });
   test('visualization accepts schema v3 evidence frames and still rejects unknown versions',()=>{
     const v3={metadata:{schema_version:3,generation:2,index:1,points:{offset:0,count:1,stride:68},cells:{offset:68,count:0,stride:68}},payload:new Uint8Array(68)};
-    assert.equal(acceptFrame(v3 as any,null),true);
+    assert.doesNotThrow(()=>acceptFrame(v3 as any));
     const bad={metadata:{schema_version:9,generation:1,index:0,points:{offset:0,count:0,stride:68},cells:{offset:0,count:0,stride:68}},payload:new Uint8Array(0)};
-    assert.throws(()=>acceptFrame(bad as any,null),/different versions/);
+    assert.throws(()=>acceptFrame(bad as any),/different versions/);
   });
 });
 

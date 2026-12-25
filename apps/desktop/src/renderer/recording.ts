@@ -1,5 +1,6 @@
 // Pure rules behind opening a recording: what is offered, what is sent.
 import type {Json} from '../core.ts';
+import type {Profile} from './profiles.ts';
 
 export interface Choice {scene:string;neural:boolean;policy:string}
 export interface Recent {root:string;dataset:string;name:string}
@@ -33,13 +34,13 @@ export function blocker(catalog:Json|null,choice:Choice):string|null{
 }
 
 export const SENSOR_HZ=10;
-export function configuration(catalog:Json,choice:Choice):Json{
+export function configuration(catalog:Json,choice:Choice,profile:Profile):Json{
  return {
-  preset:'Balanced',dataset:catalog.dataset,dataset_root:catalog.root,sequence:choice.scene,
-  pipeline:{semantic:{mode:choice.neural?'waffleiron':'ground_truth'}},
+  preset:profile.preset,dataset:catalog.dataset,dataset_root:catalog.root,sequence:choice.scene,
+  pipeline:{semantic:choice.neural?{mode:'waffleiron',point_spacing_m:profile.spacing_m}:{mode:'ground_truth'}},
   map:{policy:choice.policy},
   playback:{fps:SENSOR_HZ,speed:1,full_sequence:true},
-  visualization:{point_budget:40000,cell_budget:50000,update_hz:15,max_in_flight:1},
+  visualization:{point_budget:profile.points,cell_budget:profile.cells,update_hz:15,max_in_flight:1},
  };
 }
 

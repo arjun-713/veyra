@@ -35,4 +35,14 @@ describe('localhost transport', () => {
   await createWebAPI().folders!('C:\\a b&c');
   assert.equal(calls[0][0],'/api/folders?path=C%3A%5Ca%20b%26c');
  });
+ test('reads a saved scan by position, and says why it cannot',async()=>{
+  const meta=new TextEncoder().encode(JSON.stringify({schema_version:3,index:7,points:{offset:0,count:0,stride:68},cells:{offset:0,count:0,stride:68}}));
+  const packet=new Uint8Array(16+meta.length),head=new DataView(packet.buffer);
+  packet.set([86,89,82,65,1,0,2,0]);head.setUint32(8,meta.length,true);packet.set(meta,16);
+  Object.assign(globalThis,{fetch:async(url:string)=>{calls.push([url]);return {ok:true,arrayBuffer:async()=>packet.buffer};}});
+  assert.equal((await createWebAPI().readFrame(7)).metadata.index,7);
+  assert.equal(calls[0][0],'/api/replay?position=7');
+  Object.assign(globalThis,{fetch:async()=>({ok:false,status:400,json:async()=>({error:'no finished map is open'})})});
+  await assert.rejects(createWebAPI().readFrame(0),/no finished map/);
+ });
 });

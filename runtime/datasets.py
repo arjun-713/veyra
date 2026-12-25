@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from .computer import describe as describe_computer
+
 
 def open_adapter(dataset, root):
     from datasets.generic import ManifestDataset
@@ -123,4 +125,5 @@ def inspect_dataset(root, dataset=None):
     except (ValueError, OSError, KeyError) as error:
         result["diagnostics"].append(str(error))
     result["neural"] = neural_status(result["name"])
+    result["computer"] = describe_computer()
     return result

@@ -618,6 +618,7 @@ mod tests {
             .to_path_buf()
     }
 
+    #[cfg(unix)]
     fn wait_while_running(supervisor: &RuntimeSupervisor, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while supervisor.is_running() && Instant::now() < deadline {

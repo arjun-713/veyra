@@ -1,7 +1,7 @@
 // The same interface served by `python -m runtime.web`.
 import {reportConnectionError,type VeyraAPI} from './api.ts';
 import type {Json} from './core.ts';
-import {createVisualizationSubscription} from './visualization-transport.ts';
+import {createVisualizationSubscription,readSavedFrame} from './visualization-transport.ts';
 
 async function json(response:Response):Promise<Json>{
  const value=await response.json() as Json;
@@ -42,6 +42,11 @@ export function createWebAPI():VeyraAPI{
    return true;
   },
   onEvent:subscribe,
+  readFrame:position=>readSavedFrame(async()=>{
+   const response=await fetch(`/api/replay?position=${position}`);
+   if(!response.ok)await json(response);
+   return response.arrayBuffer();
+  }),
   onFrame:createVisualizationSubscription({
    listen:async notify=>{
     const forward=(event:Json)=>{if(event.type==='frame')notify();};

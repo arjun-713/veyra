@@ -1,11 +1,12 @@
 import {CONNECTION_ERROR,type VeyraAPI} from '../api';
-import type {Json,WireFrame} from '../core';
+import type {Json} from '../core';
 import {acceptBenchmarkReport} from './benchmark-report';
 import {acceptFrame} from './session';
-import {configuration,defaultChoice,remember,scenes,sceneOf,SENSOR_HZ,type Choice,type Recent} from './recording';
+import {Player} from './player';
+import {configuration,defaultChoice,remember,scenes,sceneOf,type Choice,type Recent} from './recording';
+import {createSceneWorker,type Scene} from './scene';
+import {Settings} from './settings.svelte';
 
-/** Scans replayed before the one the user jumps to. */
-const LEAD_SCANS=24;
 export type Stage='setup'|'opening'|'building'|'ready';
 const RECENTS='veyra.recent-recordings',OPEN='veyra.open-map';
 const text=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -17,25 +18,33 @@ export class Session {
  catalog=$state.raw<Json|null>(null);
  choice=$state<Choice>({scene:'',neural:false,policy:'distance_lod'});
  /** What the current map was built from; the form may since have changed. */
- built=$state.raw<{catalog:Json;choice:Choice}|null>(null);
- frame=$state.raw<WireFrame|null>(null);
+ built=$state.raw<{catalog:Json;choice:Choice;profile:string}|null>(null);
+ /** The picture on screen. */
+ scene=$state.raw<Scene|null>(null);
+ readonly settings=new Settings();
+ readonly player:Player;
  stage=$state<Stage>('setup');
  busy=$state(false);
  error=$state('');
  recents=$state.raw<Recent[]>([]);
  measurement=$state.raw<{state:'idle'|'running'|'done';progress:Json|null;report:Json|null}>({state:'idle',progress:null,report:null});
  buildStart=$state.raw<{done:number;at:number}|null>(null);
- private playing=$state<boolean|null>(null);
- private seekTarget=$state<number|null>(null);
- private arrived:((index:number)=>void)|null=null;
+ running=$state(false);
+ private target=$state<number|null>(null);
  private readonly api:VeyraAPI;
 
  constructor(api:VeyraAPI){
   this.api=api;
+  const worker=createSceneWorker(scene=>this.player.built(scene),message=>{this.error=message;});
+  this.player=new Player(worker.build);this.adjust();
+  this.player.onShow=scene=>{this.scene=scene;if(this.target===scene.meta.index)this.target=null;};
+  this.player.onError=error=>{this.running=false;this.error=text(error);};
   try{const saved=JSON.parse(localStorage.getItem(RECENTS)??'[]');if(Array.isArray(saved))this.recents=saved;}catch{/* first run, or storage is off */}
  }
 
- get running(){return this.playing??this.status.state==='running';}
+ /** What this computer is asked to do, for the recording being chosen or shown. */
+ get profile(){return this.settings.resolve(this.catalog);}
+ get fps(){return this.settings.fps??this.profile.fps;}
  get canBrowse(){return !this.api.chooseFolder;}
  folders=(path?:string)=>this.api.folders!(path);
 
@@ -43,14 +52,15 @@ export class Session {
  connect(resumed:()=>void):()=>void{
   const offEvent=this.api.onEvent(event=>{if(event.type==='status'&&this.resume(event))resumed();this.receive(event);});
   const offFrame=this.api.onFrame(frame=>{
-   // Frames of a recording that was just replaced can still be in flight.
-   if(this.stage==='setup'||frame.metadata.generation<(this.status.generation??0))return;
-   try{if(acceptFrame(frame,this.frame)){this.frame=frame;this.arrived?.(frame.metadata.index);}}
+   // Frames of a recording that was just replaced can still be in flight. A
+   // finished map is read scan by scan instead.
+   if(!['opening','building'].includes(this.stage)||frame.metadata.generation<(this.status.generation??0))return;
+   try{acceptFrame(frame);this.player.live(frame);}
    catch(error){this.error=text(error);}
   });
   const lost=(event:Event)=>{this.error=(event as CustomEvent<string>).detail;};
   window.addEventListener(CONNECTION_ERROR,lost);
-  return()=>{offEvent();offFrame();window.removeEventListener(CONNECTION_ERROR,lost);};
+  return()=>{offEvent();offFrame();this.player.close();window.removeEventListener(CONNECTION_ERROR,lost);};
  }
 
  private async attempt<T>(work:()=>Promise<T>):Promise<T|undefined>{
@@ -70,6 +80,7 @@ export class Session {
    this.catalog=catalog;
    if(catalog.dataset){
     this.choice=defaultChoice(catalog);
+    this.adjust();
     this.recents=remember(this.recents,{root:catalog.root,dataset:catalog.dataset,name:catalog.name});
     try{localStorage.setItem(RECENTS,JSON.stringify(this.recents));}catch{/* recents are a convenience */}
    }
@@ -80,11 +91,11 @@ export class Session {
  /** Returns true once the first frame is on screen and the build is running. */
  async build():Promise<boolean>{
   const catalog=this.catalog!,choice={...this.choice};
-  this.stage='opening';this.frame=null;this.buildStart=null;
+  this.stage='opening';this.scene=null;this.player.close();this.running=false;this.target=null;this.buildStart=null;
   this.measurement={state:'idle',progress:null,report:null};
   const opened=await this.attempt(async()=>{
-   this.follow(await this.api.configure(configuration(catalog,choice)));
-   this.built={catalog,choice};
+   this.follow(await this.api.configure(configuration(catalog,choice,this.profile)));
+   this.built={catalog,choice,profile:this.profile.id};
    try{sessionStorage.setItem(OPEN,JSON.stringify(this.built));}catch{/* a reload then starts over */}
    // The first frame starts the background build of the whole recording.
    this.follow(await this.api.command('step'));
@@ -101,7 +112,7 @@ export class Session {
   try{
    const open=JSON.parse(sessionStorage.getItem(OPEN)??'null');
    if(open?.choice?.scene!==status.sequence||open.choice.policy!==status.policy)return false;
-   this.catalog=open.catalog;this.choice={...open.choice};this.built=open;this.stage='building';
+   this.catalog=open.catalog;this.choice={...open.choice};this.built=open;this.stage='building';this.adjust();
    return true;
   }catch{return false;}
  }
@@ -124,47 +135,25 @@ export class Session {
   const build=this.status.auto_replay??{};
   if(build.state==='failed'){this.error=build.error??'The map could not be built.';this.stage='setup';}
   else if(build.state==='preparing'){this.buildStart??={done:build.done,at:Date.now()};}
-  else if(build.state==='ready'&&build.path){this.stage='ready';void this.present(build.path);}
+  else if(build.state==='ready'&&build.path){this.stage='ready';this.present(build.frames);}
  }
- private async present(path:string){
-  try{
-   this.follow(await this.api.command('replay_open',{path,fps:SENSOR_HZ}));
-   this.follow(await this.api.command('start'));
-  }catch(error){this.error=text(error);this.stage='setup';}
+ private present(frames:number){
+  this.player.open({frames,read:async position=>{const frame=await this.api.readFrame(position);acceptFrame(frame);return frame;}});
+  this.running=true;
  }
 
- async play(running=!this.running){
-  this.playing=running;
-  try{this.follow(await this.api.command(running?'start':'pause'));}
-  catch(error){this.error=text(error);}
-  finally{this.playing=null;}
+ play(running=!this.running){this.running=this.player.playing=running;}
+ /** Scan the timeline shows: where the user is heading, else where it is. */
+ get position():number{return this.target??this.scene?.meta.index??0;}
+ seek(index:number){this.target=index;this.player.seek(index);}
+ /** Settings changed: keep them, and redraw what is on screen with them. */
+ adjust(){
+  this.settings.save();
+  this.player.fps=this.fps;
+  if(this.player.window===this.profile.window)return;
+  this.player.window=this.profile.window;
+  if(this.stage==='ready')this.seek(this.position);
  }
- /** Frame the timeline shows: where the user is heading, else where it is. */
- get position():number{return this.seekTarget??Math.max(0,this.status.index??0);}
- /** Dragging the timeline asks for many frames; only the newest is fetched.
-  * Once it rests, the scans leading up to it are replayed first, so the map
-  * there is as complete as it was when the vehicle arrived. */
- async seek(index:number){
-  const idle=this.seekTarget===null;this.seekTarget=index;
-  if(!idle)return;
-  // A frame counts once it is on screen: the runtime only keeps the newest.
-  const show=async(target:number)=>{
-   const seen=new Promise<void>(done=>{this.arrived=index=>{if(index===target)done();};setTimeout(done,400);});
-   this.follow(await this.api.command('seek',{index:target}));await seen;
-  };
-  try{
-   for(;;){
-    const target:number=this.seekTarget!,step=target===(this.status.index??0)+1;
-    await show(target);
-    if(!step)await new Promise(done=>setTimeout(done,120));
-    if(this.seekTarget!==target)continue;
-    for(let at=Math.max(0,target-LEAD_SCANS);!step&&at<=target&&this.seekTarget===target;at++)await show(at);
-    if(this.seekTarget===target)break;
-   }
-  }catch(error){this.error=text(error);}
-  finally{this.seekTarget=null;this.arrived=null;}
- }
- async speed(value:number){try{this.follow(await this.api.command('speed',{speed:value}));}catch(error){this.error=text(error);}}
 
  get plan(){
   const total=sceneOf(this.built!.catalog,this.built!.choice.scene)!.frames as number;

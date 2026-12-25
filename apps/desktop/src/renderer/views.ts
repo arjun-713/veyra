@@ -1,7 +1,7 @@
 // What the map can show, in the words the interface uses. Colours sit on
 // near-black: ground recedes, things a vehicle could hit stand out.
 import type {Json} from '../core.ts';
-import {column,LAYERS,ROW,type CellField} from './cell-field.ts';
+import {DRIVABLE_AT,LEVEL_AT,MOVING_AT,isMover,unpack,type Picture} from './cell-field.ts';
 
 export type View='scan'|'objects'|'drivable'|'moving'|'detail'|'height';
 export type RGB=readonly [number,number,number];
@@ -29,8 +29,6 @@ export const objectGroups:{name:string;color:RGB;classes:number[]}[]=[
  {name:'Poles and signs',color:hex('#d3b22a'),classes:[18,19]},
  {name:'Unknown',color:hex('#29323d'),classes:[0]},
 ];
-const groupOf=new Map(objectGroups.flatMap((group,index)=>group.classes.map(id=>[id,index] as const)));
-const UNKNOWN=objectGroups.length-1;
 
 const DRIVABLE=hex('#1fae88'),BLOCKED=hex('#f0523d'),UNSURE=hex('#3a4552');
 const MOVING=hex('#ff7a2e'),STILL=hex('#4a90f0'),FIXED=hex('#2c3642');
@@ -40,35 +38,6 @@ const LOW=hex('#4a90f0'),MIDDLE=hex('#414d5b'),HIGH=hex('#ff9a55');
 const HEIGHTS=[{name:'3 m below',color:LOW},{name:'Level with the road',color:MIDDLE},{name:'3 m above',color:HIGH}];
 /** Views coloured by a scale rather than by a category. */
 export const isScale=(view:View)=>view==='height'||view==='scan';
-const blend=(a:RGB,b:RGB,t:number):RGB=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
-export const MOVING_THRESHOLD=.5;
-
-/** Colour of a height in metres relative to the road under the vehicle. */
-export function heightColor(metres:number):RGB{
- const t=Math.max(-1,Math.min(1,metres/3));
- return t<0?blend(MIDDLE,LOW,-t):blend(MIDDLE,HIGH,t);
-}
-
-/** Same limit as the mapper's vehicle profile: higher than this is no step. */
-export const STEP_M=.12;
-/** 0 drivable, 1 blocked, 2 unknown. The cell's evidence is an average over its
- * returns, so many ground hits can outvote the car standing on them. Whatever
- * stands higher than a step blocks the cell regardless. */
-export function drivability(evidence:number,standing:number):0|1|2{
- if(standing>STEP_M||evidence<0)return 1;
- return evidence>0?0:2;
-}
-
-/** The legend entry a 17-value map cell belongs to, or -1 for a scale.
- * `standing` is the height of what stands in it. */
-export function legendIndex(view:View,row:ArrayLike<number>,at=0,standing=0):number{
- const id=row[at+4];
- if(view==='objects'||view==='scan')return groupOf.get(id)??UNKNOWN;
- if(view==='drivable')return drivability(row[at+7],standing);
- if(view==='moving')return id>=1&&id<=8?(row[at+5]>=MOVING_THRESHOLD?0:1):2;
- if(view==='detail')return Math.max(0,Math.min(3,Math.round(Math.log2(row[at+3]/.05))));
- return -1;
-}
 
 export const legends:Record<View,{name:string;color:RGB}[]>={
  objects:objectGroups,
@@ -79,18 +48,19 @@ export const legends:Record<View,{name:string;color:RGB}[]>={
  scan:HEIGHTS,
 };
 
-export function cellColor(view:View,row:ArrayLike<number>,at:number,road:number,base:number,standing:number):RGB{
- if(view==='height')return heightColor(base+standing-road);
- return legends[view==='scan'?'objects':view][legendIndex(view,row,at,standing)].color;
-}
+/** Colour per value the drawing looks up: the class in Objects, else the
+ * cell's drivability, movement or size. */
+export const palette=(view:View):RGB[]=>view==='objects'
+ ?classNames.map((_,id)=>objectGroups.find(group=>group.classes.includes(id))!.color)
+ :legends[view].map(entry=>entry.color);
+export const heightColors=HEIGHTS.map(entry=>entry.color);
 
-/** Share of the shown cells in each legend entry. */
-export function legendShares(view:View,field:CellField):number[]{
- const {rows,layers,count}=field;
- const totals=legends[view].map(()=>0);
- if(isScale(view)||!count)return totals;
- for(let i=0;i<count;i++)totals[legendIndex(view,rows,i*ROW,column(rows[i*ROW+2],layers,i*LAYERS).height)]++;
- return totals.map(value=>value/count);
+/** Share of the shown cells in each legend entry, from the picture's tally. */
+export function legendShares(view:View,tally:ArrayLike<number>,cells:number):number[]{
+ if(isScale(view)||!cells)return legends[view].map(()=>0);
+ if(view==='objects')return objectGroups.map(group=>group.classes.reduce((sum,id)=>sum+tally[id],0)/cells);
+ const at=view==='drivable'?DRIVABLE_AT:view==='moving'?MOVING_AT:LEVEL_AT;
+ return legends[view].map((_,i)=>tally[at+i]/cells);
 }
 
 export const policies:{id:string;name:string;about:string}[]=[
@@ -113,18 +83,17 @@ export function frameTiming(recorded:Json|null|undefined):{stages:Stage[];totalM
  return {stages,totalMs:total+map};
 }
 
-export interface Spot {title:string;facts:[string,string][]}
+export interface Spot {title:string;facts:[string,string][];x:number;z:number;base:number;height:number;size:number}
 const metres=(value:number)=>`${value.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})} m`;
 /** Plain description of one clicked cell. Missing evidence is left out. */
-export function describeCell(row:ArrayLike<number>,layers:ArrayLike<number>,pose:ArrayLike<number>|null):Spot{
- const facts:[string,string][]=[];
- const id=row[4],{height}=column(row[2],layers);
- facts.push(['Drivable',['Yes','No','Unknown'][drivability(row[7],height)]]);
- if(id>=1&&id<=8)facts.push(['Moving',row[5]>=MOVING_THRESHOLD?'Yes':'No']);
- if(pose)facts.push(['Distance',`${Math.hypot(row[0]-pose[3],row[1]-pose[7]).toFixed(1)} m`]);
- facts.push(['Cell size',`${Math.round(row[3]*100)} cm`]);
+export function describeCell({place,tall,kind,points}:Omit<Picture,'spots'>,slot:number,pose:ArrayLike<number>|null):Spot{
+ const at=slot*4,x=place[at],z=place[at+2],size=place[at+3],height=tall[slot],id=kind[at],state=unpack(kind[at+1]);
+ const facts:[string,string][]=[['Drivable',['Yes','No','Unknown'][state.drivable]]];
+ if(isMover(id))facts.push(['Moving',state.moving===0?'Yes':'No']);
+ if(pose)facts.push(['Distance',`${Math.hypot(x-pose[3],-z-pose[7]).toFixed(1)} m`]);
+ facts.push(['Cell size',`${Math.round(size*100)} cm`]);
  if(height>0)facts.push(['Height',metres(height)]);
- if(Number.isFinite(row[13]))facts.push(['LiDAR points',Math.round(row[13]).toLocaleString()]);
- if(id>0&&Number.isFinite(row[9]))facts.push(['Label confidence',`${Math.round(row[9]*100)}%`]);
- return {title:classNames[id]??'Unknown',facts};
+ if(Number.isFinite(points[slot]))facts.push(['LiDAR points',Math.round(points[slot]).toLocaleString()]);
+ if(id>0)facts.push(['Label confidence',`${Math.round(kind[at+3]/2.55)}%`]);
+ return {title:classNames[id]??'Unknown',facts,x,z,base:place[at+1],height,size};
 }

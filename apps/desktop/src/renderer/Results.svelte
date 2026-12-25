@@ -4,6 +4,7 @@
  import {duration,SENSOR_HZ} from './recording';
  import {policies,policyName} from './views';
  import type {Json} from '../core';
+ import {profileOf} from './profiles';
  import type {Session} from './session.svelte';
  let {session}=$props<{session:Session}>();
  const BUDGET_MS=1000/SENSOR_HZ;
@@ -47,7 +48,7 @@
    <h1>How good is this map?</h1>
    <p class="lead">Measure its memory, speed and accuracy.</p>
    <button class="primary large" disabled={session.stage!=='ready'} onclick={()=>session.measure()}>Measure this scene</button>
-   <p class="note">{session.stage!=='ready'?'Available once the map is built.':neural?`About ${duration(plan.count*2.3+45)}`:'About a minute'}</p>
+   <p class="note">{session.stage!=='ready'?'Available once the map is built.':neural?`About ${duration(plan.count*(profileOf(session.built!.profile).spacing_m<.2?2.3:1.6)+45)}`:'About a minute'}</p>
   {:else}
    <header>
     <div><h1>Results</h1><p class="note">{report.input_frames} frames of scene {report.sequence}{measured?`, measured ${measured}`:''}</p></div>

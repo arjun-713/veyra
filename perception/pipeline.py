@@ -221,6 +221,7 @@ class PerceptionPipeline:
         Without a configured checkpoint, use the installed one.
         """
         from perception.semantic.waffleiron import (
+            POINT_SPACING_M,
             WaffleIronSemanticProvider,
             installed_checkpoint,
         )
@@ -237,7 +238,9 @@ class PerceptionPipeline:
             )
         try:
             return WaffleIronSemanticProvider(
-                path, device=semantic_config.get("device", "auto")
+                path,
+                device=semantic_config.get("device", "auto"),
+                point_spacing_m=semantic_config.get("point_spacing_m", POINT_SPACING_M),
             )
         except ValueError as error:
             raise PerceptionConfigurationError(str(error)) from error

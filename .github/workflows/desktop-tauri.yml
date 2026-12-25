@@ -98,18 +98,21 @@ jobs:
         run: |
           set -euo pipefail
           release=src-tauri/target/release
+          # Installers carry the engine; a bare executable needs it alongside.
+          if [[ "${{ matrix.platform }}" != "darwin" ]]; then
+            mkdir -p "$release/resources"
+            cp -R src-tauri/resources/backend "$release/resources/backend"
+          fi
           case "${{ matrix.platform }}" in
             darwin)
               python scripts/smoke_desktop_app.py \
                 "$release/bundle/macos/Veyra.app/Contents/MacOS/veyra" "$release/veyra-cli"
               ;;
             linux)
-              test -f "$release/resources/backend/manifest.json"
               xvfb-run --auto-servernum python scripts/smoke_desktop_app.py \
                 "$release/veyra" "$release/veyra-cli"
               ;;
             win32)
-              test -f "$release/resources/backend/manifest.json"
               python -u scripts/smoke_desktop_app.py \
                 "$release/veyra.exe" "$release/veyra-cli.exe" --linger 20 > smoke.txt 2>&1 &
               smoke=$!

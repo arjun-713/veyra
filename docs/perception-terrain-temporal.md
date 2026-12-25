@@ -42,6 +42,12 @@ python -m pip install -r requirements-model.txt
 python -m scripts.fetch_semantic_model configs/waffleiron-model.json
 ```
 
+`device: auto` uses an NVIDIA GPU (CUDA), then an Apple GPU (Metal), then the
+processor. The CUDA path runs the same operations but has not been tested on
+NVIDIA hardware yet. On Windows, plain `pip install torch` cannot use the GPU:
+install the CUDA build from <https://pytorch.org/get-started/locally/>. The app
+names the device under **Neural network** when a recording is opened.
+
 Add `~/.cache/veyra/models` to the second command for the packaged app. Select
 it with `configs/perception-waffleiron.yaml`, or **Object classes** in the desktop
 session setup. It never falls back to dataset labels.
@@ -62,6 +68,15 @@ Bicycles (0.07), barriers (0.00), other vehicles (0.00), cones (0.16) and traffi
 signs (0.27) are weak. The authors publish 0.507 mean IoU over all 27 validation
 scenes; two scenes are not a substitute for that figure. Scenes 011, 021 and 039
 were training data, so accuracy there says nothing about unseen streets.
+
+`point_spacing_m: 0.2` (default 0.1, what the network was trained with) merges
+more points first. On the same 40 frames it labels 91.0% of points correctly
+instead of 92.6%, mean IoU 0.517 instead of 0.558; pedestrians 0.697, cars 0.902.
+On 12 of them, both settings alternated, it took 1.47 s instead of 2.09 s (p50).
+The app's Balanced and Performance profiles use it.
+
+Without the Metal kernels, the operations an NVIDIA GPU would run gave the same
+class for 99.99% of points on three frames (Apple M5, half precision).
 
 Inference takes 2.2 s per frame (p50; p95 2.3 s), about 22 times slower than the
 10 Hz sensor. On this hardware it is an offline model: the app runs it once

@@ -17,7 +17,10 @@ export interface VeyraAPI {
  /** Resolves false when the user cancels. */
  save(name:string,content:Blob):Promise<boolean>;
  onEvent(callback:(event:Json)=>void):()=>void;
+ /** Newest scan of a map being built; scans may be skipped. */
  onFrame(callback:(frame:WireFrame)=>void):()=>void;
+ /** One scan of the finished map, by position. */
+ readFrame(position:number):Promise<WireFrame>;
 }
 declare global {interface Window {veyra?:VeyraAPI}}
 

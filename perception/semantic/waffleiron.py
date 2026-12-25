@@ -102,7 +102,10 @@ INTENSITY_MEAN, INTENSITY_STD = 18.23640649, 25.86983417
 # The network was trained 1.6 m above the published pose; Veyra's converted
 # frames sit at the estimated beam origin instead.
 Z_SHIFT_M = PANDAR64_ORIGIN_OFFSET_M - 1.6
-VOXEL_M = 0.1
+# Points closer than this count as one. 0.1 m is what the network was trained
+# with; more is faster and coarser (docs/perception-terrain-temporal.md).
+POINT_SPACING_M = 0.1
+POINT_SPACING_LIMITS_M = (0.05, 0.5)
 NEIGHBOURS = 16
 CHANNELS, DEPTH = 768, 48
 CHUNK = 4096
@@ -181,14 +184,14 @@ def sparse_plane(index: np.ndarray, rows: int, columns: int):
     return cell, count, stencil1, reached_at[wanted]
 
 
-def prepare(points: np.ndarray):
+def prepare(points: np.ndarray, spacing_m: float = POINT_SPACING_M):
     """Return ``(features, neighbours, planes, upsample)`` for sensor-frame XYZI.
 
     ``upsample`` gives, for every input point, the network point nearest to it.
     """
     xyz = points[:, :3].astype(np.float64)
     xyz[:, 2] += Z_SHIFT_M
-    voxels = ((xyz - xyz.min(axis=0)) / VOXEL_M).astype(np.int64)
+    voxels = ((xyz - xyz.min(axis=0)) / spacing_m).astype(np.int64)
     # Sorts exactly as np.unique(axis=0) does, several times faster.
     span = voxels.max(axis=0) + 1
     keys = (voxels[:, 0] * span[1] + voxels[:, 1]) * span[2] + voxels[:, 2]
@@ -364,7 +367,13 @@ class WaffleIronSemanticProvider:
 
     supported_datasets = frozenset({"pandaset"})
 
-    def __init__(self, checkpoint_path: str | Path, *, device: str = "auto") -> None:
+    def __init__(
+        self,
+        checkpoint_path: str | Path,
+        *,
+        device: str = "auto",
+        point_spacing_m: float = POINT_SPACING_M,
+    ) -> None:
         try:
             import torch
         except ImportError as error:
@@ -373,6 +382,14 @@ class WaffleIronSemanticProvider:
             ) from error
         if device not in DEVICES:
             raise ValueError(f"device must be one of {', '.join(DEVICES)}")
+        low, high = POINT_SPACING_LIMITS_M
+        if (
+            isinstance(point_spacing_m, bool)
+            or not isinstance(point_spacing_m, (int, float))
+            or not low <= point_spacing_m <= high
+        ):
+            raise ValueError(f"point_spacing_m must be between {low} and {high}")
+        self.point_spacing_m = float(point_spacing_m)
         self.checkpoint_path = Path(checkpoint_path)
         if not self.checkpoint_path.is_file():
             raise ValueError(
@@ -421,7 +438,7 @@ class WaffleIronSemanticProvider:
         points = np.asarray(points, dtype=np.float32)
         if points.ndim != 2 or points.shape[1] != 4 or not np.isfinite(points).all():
             raise ValueError("WaffleIron needs finite sensor-frame XYZI (N, 4)")
-        prepared = prepare(points) if len(points) else None
+        prepared = prepare(points, self.point_spacing_m) if len(points) else None
         if prepared is None:
             return np.full(len(points), -1, np.int64), np.zeros(len(points), np.float32)
         features, neighbours, planes, upsample = prepared

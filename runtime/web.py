@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .protocol import encode_head
+from .replay_cache import ReplayReader
 from .service import ProductRuntime
 
 MAX_BODY = 65536
@@ -144,6 +145,14 @@ class Bridge:
     def latest_frame(self) -> bytes:
         return self._frame
 
+    def replay_frame(self, position: int) -> bytes:
+        """One scan of the map the runtime last finished, and of no other file."""
+        ready = self.runtime.status()["auto_replay"]
+        if ready.get("state") != "ready" or not ready.get("path"):
+            raise ValueError("no finished map is open")
+        with ReplayReader(ready["path"]) as reader:
+            return _aligned_packet(*reader.read_frame(position))
+
     def report(self) -> dict:
         """The benchmark report the runtime last announced, and no other file."""
         if self._report is None:
@@ -231,6 +240,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._events()
             elif url.path == "/api/frame":
                 self._send(200, self.bridge.latest_frame(), "application/octet-stream")
+            elif url.path == "/api/replay":
+                position = int(parse_qs(url.query).get("position", [""])[0])
+                packet = self.bridge.replay_frame(position)
+                self._send(200, packet, "application/octet-stream")
             elif url.path == "/api/folders":
                 requested = parse_qs(url.query).get("path", [None])[0]
                 self._json(list_folders(requested))

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {describe,test} from 'node:test';
+import {networkDevice,profileOf,profiles,suited} from '../src/renderer/profiles.ts';
 import {blocker,configuration,defaultChoice,duration,explainError,remaining,remember,scenes,unseen} from '../src/renderer/recording.ts';
 
 const catalog=(extra={})=>({root:'/data',dataset:'generic',name:'pandaset',neural:{available:true,reason:null,unseen:['090','097']},
@@ -21,10 +22,24 @@ describe('opening a recording', () => {
   assert.match(blocker(catalog(),{scene:'gone',neural:true,policy:'distance_lod'})!,/scene/);
  });
  test('asks the runtime for the whole scene with the chosen source',()=>{
-  const config=configuration(catalog(),{scene:'090',neural:true,policy:'utility_lod'});
+  const config=configuration(catalog(),{scene:'090',neural:true,policy:'utility_lod'},profileOf('quality'));
   assert.equal(config.pipeline.semantic.mode,'waffleiron');assert.equal(config.map.policy,'utility_lod');
   assert.equal(config.playback.full_sequence,true);assert.equal(config.sequence,'090');
-  assert.equal(configuration(catalog(),{scene:'011',neural:false,policy:'uniform5'}).pipeline.semantic.mode,'ground_truth');
+  assert.equal(configuration(catalog(),{scene:'011',neural:false,policy:'uniform5'},profileOf('balanced')).pipeline.semantic.mode,'ground_truth');
+ });
+ test('a profile changes what the network sees, what is kept and how it plays',()=>{
+  const asked=profiles.map(profile=>configuration(catalog(),{scene:'090',neural:true,policy:'distance_lod'},profile));
+  assert.deepEqual(asked.map(config=>config.preset),['Quality','Balanced','Performance']);
+  assert.deepEqual(asked.map(config=>config.pipeline.semantic.point_spacing_m),[.1,.2,.2]);
+  for(const key of ['points','cells','window','sharpness','fps'] as const)assert.ok(profiles[0][key]>profiles[1][key]&&profiles[1][key]>profiles[2][key],key);
+ });
+ test('the profile follows what the runtime found, and the network says where it runs',()=>{
+  const on=(computer:object)=>catalog({computer});
+  assert.equal(suited(on({profile:'quality'})).id,'quality');
+  assert.equal(suited(catalog()).id,'balanced','an unknown computer is not overloaded');
+  assert.deepEqual(networkDevice(on({network:'cuda',gpu:'the NVIDIA RTX 4070 GPU'})),{text:'Runs on the NVIDIA RTX 4070 GPU',slow:false});
+  assert.match(networkDevice(on({network:'cpu',gpu_unused:'NVIDIA RTX 4070'})).text,/RTX 4070 found.*PyTorch cannot use it/);
+  assert.equal(networkDevice(on({network:'cpu'})).slow,true);
  });
  test('estimates time left only from observed progress',()=>{
   assert.equal(remaining(1,80,{done:0,at:0},5000),null);

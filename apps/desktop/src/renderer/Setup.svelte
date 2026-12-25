@@ -3,11 +3,12 @@
  import FolderPicker from './FolderPicker.svelte';
  import picture from '../assets/map.webp';
  import {blocker,formats,hasLabels,recordingName,scenes,unseen,type Recent} from './recording';
+ import {networkDevice,profiles,suited} from './profiles';
  import {policies} from './views';
  import type {Session} from './session.svelte';
  let {session,onbuilt,onback}=$props<{session:Session;onbuilt:()=>void;onback:(()=>void)|null}>();
  let picking=$state(false);
- const catalog=$derived(session.catalog),fair=$derived(unseen(catalog));
+ const catalog=$derived(session.catalog),fair=$derived(unseen(catalog)),device=$derived(networkDevice(catalog)),settings=session.settings;
  const problem=$derived(catalog?.dataset?blocker(catalog,session.choice):null);
  const opening=$derived(session.stage==='opening');
  const folderName=(path:string)=>path.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
@@ -49,9 +50,17 @@
      <fieldset disabled={session.busy}>
       <legend>Recognise objects with</legend>
       <div class="options">
-       <label class:off={!catalog.neural?.available}><input type="radio" name="source" value={true} disabled={!catalog.neural?.available} bind:group={session.choice.neural}/><span><strong>Neural network</strong><small>{catalog.neural?.available?'A few seconds per frame':catalog.neural?.reason??'Not available for this recording.'}</small></span></label>
+       <label class:off={!catalog.neural?.available}><input type="radio" name="source" value={true} disabled={!catalog.neural?.available} bind:group={session.choice.neural}/><span><strong>Neural network</strong><small class:warn={catalog.neural?.available&&device.slow}>{catalog.neural?.available?device.text:catalog.neural?.reason??'Not available for this recording.'}</small></span></label>
        <label class:off={!hasLabels(catalog,session.choice.scene)}><input type="radio" name="source" value={false} disabled={!hasLabels(catalog,session.choice.scene)} bind:group={session.choice.neural}/><span><strong>The recording's own labels</strong><small>{hasLabels(catalog,session.choice.scene)?'Fast, drawn by people':'None in this scene'}</small></span></label>
       </div>
+     </fieldset>
+
+     <fieldset disabled={session.busy}>
+      <legend id="quality">Quality</legend>
+      <select aria-labelledby="quality" value={settings.profile} onchange={event=>{settings.profile=event.currentTarget.value as typeof settings.profile;settings.fps=null;session.adjust();}}>
+       <option value="auto">Automatic ({suited(catalog).name})</option>{#each profiles as profile}<option value={profile.id}>{profile.name}</option>{/each}
+      </select>
+      <p class="hint">{session.profile.about}</p>
      </fieldset>
 
      <fieldset disabled={session.busy}>
@@ -104,6 +113,7 @@
  .off strong{color:var(--muted)}
  strong{font-weight:600}
  small{display:block;margin-top:1px;font-size:13px;font-weight:400;color:var(--muted);text-wrap:pretty}
+ .warn{color:var(--danger)}
  fieldset select{width:100%}
  .stack{display:grid;gap:8px}
  .go{flex:none;display:grid;gap:8px;padding:16px 24px 20px;border-top:1px solid var(--line)}

@@ -53,6 +53,12 @@ class PreprocessingTests(unittest.TestCase):
             len(waffleiron.prepare(doubled)[0]), len(waffleiron.prepare(points)[0])
         )
 
+    def test_wider_spacing_leaves_fewer_points_and_still_labels_all(self):
+        points = scan()
+        fine, coarse = (waffleiron.prepare(points, spacing) for spacing in (0.1, 2.0))
+        self.assertLess(len(coarse[0]), len(fine[0]))
+        self.assertEqual(len(coarse[3]), len(points))
+
     def test_too_few_points_are_unusable(self):
         self.assertIsNone(waffleiron.prepare(scan(5)))
 
@@ -124,9 +130,7 @@ class WiringTests(unittest.TestCase):
         missing = Path("/nonexistent/model.pth")
         with (
             mock.patch("importlib.util.find_spec", return_value=object()),
-            mock.patch.object(
-                waffleiron, "installed_checkpoint", return_value=missing
-            ),
+            mock.patch.object(waffleiron, "installed_checkpoint", return_value=missing),
         ):
             status = neural_status("pandaset")
             self.assertFalse(status["available"])

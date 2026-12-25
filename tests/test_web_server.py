@@ -133,6 +133,12 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(json.loads(packet[16 : 16 + head])["index"], 3)
         self.assertEqual(packet[16 + head :], payload)
 
+    def test_saved_scans_need_a_finished_map_and_a_position(self):
+        for path in ("/api/replay?position=0", "/api/replay?position=x", "/api/replay"):
+            response, body = self.request("GET", path)
+            self.assertEqual(response.status, 400, path)
+            self.assertIn("error", json.loads(body))
+
     def test_only_the_announced_report_is_readable(self):
         self.assertEqual(self.request("GET", "/api/report")[0].status, 400)
         report = self.root / "report.json"
@@ -217,6 +223,14 @@ class WholeFlowTests(unittest.TestCase):
             "the build",
         )
         self.assertEqual(built["auto_replay"]["state"], "ready", built)
+        # The page reads the finished map scan by scan, in any order.
+        for index in (5, 0, 3):
+            packet = bridge.replay_frame(index)
+            head = struct.unpack_from("<4sHHII", packet)[3]
+            self.assertEqual((16 + head) % 4, 0)
+            self.assertEqual(json.loads(packet[16 : 16 + head])["index"], index)
+        with self.assertRaisesRegex(ValueError, "out of range"):
+            bridge.replay_frame(6)
         self.ask(bridge, "replay_open", path=built["auto_replay"]["path"], fps=10)
         self.ask(bridge, "start")
         self.wait(bridge, lambda s: s["index"] == 5, "playing to the last frame")

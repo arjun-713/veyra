@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import subprocess
 import sys
 import tempfile
@@ -118,8 +119,15 @@ class PackageBackendTests(unittest.TestCase):
             python = root / "python-runtime"
             (python / "bin").mkdir(parents=True)
             (python / "bin" / "python3").write_bytes(b"python")
+            (python / "lib").mkdir()
+            (python / "lib" / "libtcl.so").write_bytes(b"library")
+            (python / "lib" / "libtcl.so").chmod(0o444)
 
             output = stage_backend(repo, root / "stage", mapper, python, "linux", "x64")
+            self.assertTrue(
+                (output / "python/lib/libtcl.so").stat().st_mode & stat.S_IWUSR,
+                "a rebuild must be able to replace its own copy",
+            )
             manifest = verify_backend(output, "linux")
 
             self.assertEqual(manifest["schema_version"], 1)

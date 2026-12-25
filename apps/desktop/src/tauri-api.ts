@@ -4,7 +4,7 @@ import {open,save} from '@tauri-apps/plugin-dialog';
 import {writeFile} from '@tauri-apps/plugin-fs';
 import {reportConnectionError,type VeyraAPI} from './api';
 import type {Json} from './core';
-import {createVisualizationSubscription} from './visualization-transport';
+import {createVisualizationSubscription,readSavedFrame} from './visualization-transport';
 
 export const runningInDesktop=()=>typeof window!=='undefined'&&'__TAURI_INTERNALS__' in window;
 
@@ -32,6 +32,7 @@ export function createTauriAPI():VeyraAPI{
     .then(detach=>{if(disposed)detach();else stop=detach;}).catch(reportConnectionError);
    return()=>{disposed=true;stop?.();};
   },
+  readFrame:position=>readSavedFrame(()=>invoke<ArrayBuffer>('read_replay_frame',{position})),
   onFrame:createVisualizationSubscription({
    listen:notify=>listen('veyra://visualization-ready',notify),
    enable:()=>invoke('runtime_visualization_transport',{raw:true}),
