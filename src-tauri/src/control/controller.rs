@@ -256,7 +256,7 @@ fn dataset_open_configuration(dataset: &str, root: &Path, sequence: &str) -> Val
                 "parameter_overrides": {"min_range": 0.0, "max_range": 100.0}
             },
             "terrain": {"enabled": true},
-            "temporal": {"enabled": false}
+            "temporal": {"enabled": true}
         }
     })
 }
@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(config["pipeline"]["semantic"]["mode"], "ground_truth");
         assert_eq!(config["pipeline"]["ground"]["enabled"], true);
         assert_eq!(config["pipeline"]["terrain"]["enabled"], true);
-        assert_eq!(config["pipeline"]["temporal"]["enabled"], false);
+        assert_eq!(config["pipeline"]["temporal"]["enabled"], true);
     }
 
     #[test]

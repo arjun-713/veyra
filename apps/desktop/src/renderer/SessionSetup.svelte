@@ -46,6 +46,7 @@
       <div class="setup-heading"><span class="step-index">1</span><div><h3 id="source-heading">Choose a dataset</h3><p>Veyra reads files in place. Nothing is uploaded.</p></div></div>
       <label for="dataset-format">Dataset format</label>
       <select id="dataset-format" value={dataset} disabled={busy} onchange={event => onDataset(event.currentTarget.value)}>
+        <option value="auto">Detect automatically</option>
         {#each datasetFormats as [value, label]}<option value={value}>{label}</option>{/each}
       </select>
       <button class="directory-button" disabled={busy} onclick={chooseDataset}>
@@ -66,7 +67,7 @@
           <div><dt>Poses</dt><dd>{availability(caps.poses)}</dd></div>
           <div><dt>Timestamps</dt><dd>{availability(caps.timestamps)}</dd></div>
         </dl>
-        <div class="capability-note"><Icon name="info" size={17}/><p><strong>{caps.semantic}</strong><br/>{caps.motion}</p></div>
+        <div class="capability-note"><Icon name="info" size={17}/><p>Semantic labels: {caps.semantic}<br/>Motion tracking: {caps.motion}</p></div>
       {:else}
         <p class="hint">Use the dataset root, not an individual scan. Generic sources require a manifest.json file.</p>
       {/if}
@@ -79,6 +80,13 @@
         {#each profiles as [value, label]}<option value={value}>{label}</option>{/each}
       </select>
       <p class="field-help">{profiles.find(([value]) => value === preset)?.[2] ?? 'Imported custom configuration'}</p>
+      <label for="semantic-source">Object classes</label>
+      <select id="semantic-source" value={config.pipeline?.semantic?.mode ?? 'ground_truth'} disabled={busy} onchange={event => onConfig({...config, pipeline: {...config.pipeline, semantic: {mode: event.currentTarget.value}}})}>
+        <option value="ground_truth">Dataset labels (reference)</option>
+        <option value="waffleiron">Neural network (PandaSet)</option>
+        {#if !['ground_truth', 'waffleiron', undefined].includes(config.pipeline?.semantic?.mode)}<option value={config.pipeline.semantic.mode}>{config.pipeline.semantic.mode}</option>{/if}
+      </select>
+      <p class="field-help">{config.pipeline?.semantic?.mode === 'waffleiron' ? 'Predicts classes from the point cloud alone. It takes seconds per frame on a laptop, so let Smooth Replay prepare first.' : 'Uses the labels supplied with the dataset. No model runs.'}</p>
       <label for="default-policy">Resolution policy</label>
       <select id="default-policy" value={config.map?.policy} disabled={busy} onchange={event => onConfig({...config, map: {...config.map, policy: event.currentTarget.value}})}>
         {#each policies as policy}<option value={policy}>{labels[policy]}</option>{/each}

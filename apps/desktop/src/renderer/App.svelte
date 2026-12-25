@@ -23,7 +23,7 @@ import {compactRecorded,formatRecorded,replayPolicyName} from './replay-metrics'
  // Live and RECORDED replay samples never share one chart history.
  let chartSource:'live'|'replay'|null=null,replayOrigin:number|null=null;
  function setChartSource(source:'live'|'replay'){if(chartSource===source)return;chartSource=source;replayOrigin=null;telemetryHistory.reset();samples=[];}
- let dataset=$state('generic'),sequence=$state(''),config=$state<Json>(defaultSessionConfig());
+ let dataset=$state('auto'),sequence=$state(''),config=$state<Json>(defaultSessionConfig());
  let configText=$state(''),mode=$state('semantic'),showPoints=$state(true),showCells=$state(true),boundaries=$state(false),view=$state('orbit'),follow=$state(false),accumulate=$state(20),seekIndex=$state(0),preset=$state('LowResource'),viewMode=$state('both'),showRings=$state(false);
  function setViewMode(next:string){viewMode=next;showPoints=next!=='map';showCells=next!=='raw';}
  // Judge / Foveation View: one-click preset over the live Viewer. Entering
@@ -219,7 +219,8 @@ function syncGovernorOverride(value:unknown){if(value==='automatic'||value==='di
  async function restartRuntime(){await action(async()=>{clearSessionView();awaitingFrame=true;const response=await window.veyra.restart();if(response.status)status=response.status;if(status.frames){const preview=await window.veyra.command('step');if(preview.status)status=preview.status;}else{awaitingFrame=false;notice='Runtime restarted. Open a dataset preview to continue.';}});}
 function confirmSaved(ok:unknown,saved:string,cancelled:string){notice=ok?saved:cancelled;}
  function refreshText(){configText=JSON.stringify(config,null,2);}
- async function chooseDataset(){await action(async()=>{const response=await window.veyra.chooseDataset(dataset);if(!response)return;catalog=response.result??response;const first=catalog!.sequences?.find((s:Json)=>s.frames>0);sequence=first?.id??'';config={...config,dataset,dataset_root:catalog!.root,sequence};refreshText();notice=first?'Dataset inspected. Select a sequence, then open its preview.':'No supported frames found. Check the dataset format and selected directory.';});}
+ async function chooseDataset(){await action(async()=>{const response=await window.veyra.chooseDataset(dataset);if(response)applyCatalog(response);});}
+ function applyCatalog(response:Json){catalog=response.result??response;const first=catalog!.sequences?.find((s:Json)=>s.frames>0);sequence=first?.id??'';if(catalog!.dataset)dataset=catalog!.dataset;config={...config,dataset,dataset_root:catalog!.root,sequence};refreshText();notice=first?'Dataset inspected. Select a sequence, then open its preview.':'No supported frames found. Check the dataset format and selected directory.';}
  async function configure(){
   await action(async()=>{
    const next=JSON.parse(configText||JSON.stringify(config));
@@ -238,7 +239,9 @@ function confirmSaved(ok:unknown,saved:string,cancelled:string){notice=ok?saved:
   });
  }
  function updateConfig(next:Json){config=next;if([15,30,60].includes(next.playback?.fps))replayFps=next.playback.fps;refreshText();}
- function selectDataset(value:string){dataset=value;catalog=null;sequence='';updateConfig({...config,dataset,dataset_root:'',sequence:''});}
+ async function selectDataset(value:string){const root=catalog?.root;dataset=value;catalog=null;sequence='';updateConfig({...config,dataset,dataset_root:'',sequence:''});
+  // Keep the chosen directory: only the format changed.
+  if(root&&window.veyra.inspectDataset)await action(async()=>applyCatalog(await window.veyra.inspectDataset!(value,root)));}
  function selectSequence(value:string){sequence=value;updateConfig({...config,sequence});}
  async function importConfig(){await action(async()=>{
   const loaded=await window.veyra.openConfig();if(!loaded)return;
@@ -329,7 +332,7 @@ function confirmSaved(ok:unknown,saved:string,cancelled:string){notice=ok?saved:
       {:else if frame&&layerUnavailable(frame,mode)}<div class="layer-warning">{mode[0].toUpperCase()+mode.slice(1)} values are unavailable in the current map snapshot.</div>{/if}
       {#if frame&&(mode==='semantic')}<details class="map-legend" aria-label="Semantic legend" open={judge.active}><summary><span class="legend-title">Classes · {frame?.metadata.pipeline_status?.semantic==='ground_truth'?'dataset ground truth':'model inference'}{#if frame?.metadata.pipeline_status?.semantic==='ground_truth'} · DEBUG/EVAL{/if}</span><small>{legendItems.length+1}</small></summary><div class="legend-grid">{#each legendItems as item}<span><i style:background={legendCss.get(item.id)}></i>{item.name}</span>{/each}<span><i style:background={legendCss.get(0)}></i>Unknown</span></div></details>{/if}
       {#if frame&&mode==='terrain'}<details class="map-legend" aria-label="Traversability legend" open><summary><span class="legend-title">Traversability</span></summary><div class="legend-grid"><span><i style:background="#33d980"></i>Drivable</span><span><i style:background="#f24d59"></i>Non-drivable</span><span><i style:background="#59616b"></i>Unknown — never drivable</span></div></details>{/if}
-      {#if frame&&mode==='motion'}<details class="map-legend" aria-label="Motion legend" open><summary><span class="legend-title">Motion state</span></summary><div class="legend-grid"><span><i style:background="#336699"></i>STATIC</span><span><i style:background="#b35533"></i>MOVING</span><span><i style:background="#59616b"></i>UNKNOWN</span></div></details>{/if}
+      {#if frame&&mode==='motion'}<details class="map-legend" aria-label="Motion legend" open><summary><span class="legend-title">Motion state</span></summary><div class="legend-grid"><span><i style:background="#336699"></i>No motion seen</span><span><i style:background="#b35533"></i>Moving</span><span><i style:background="#59616b"></i>Unavailable</span></div></details>{/if}
       <div class="map-footer"><div class="map-coordinate"><span>WORLD · ODOM</span><span>Frame {frame?.metadata.frame_id??status.index??'—'} · {frame?.metadata.dataset??status.dataset??'—'}/{frame?.metadata.sequence??status.sequence??'—'} · {format(frame?.metadata.n_points,0)} pts · {frame?.metadata.range_m?`≤ ${frame.metadata.range_m} m`:'full range'}</span><span>{format(render.source_points??frame?.metadata.points?.count,0)} source points · {format(render.rendered_points??frame?.metadata.points?.count,0)} rendered{#if (render.accumulated_scans??1)>1} from {render.accumulated_scans} scans{/if} · {format(render.rendered_cells??frame?.metadata.cells?.count,0)} cells drawn ({cellSelectionNote(frame?.metadata,render.wire_cells??frame?.metadata.cells?.count,render.source_cells??frame?.metadata.cells?.count)}){#if (render.wire_cells??0)>(render.rendered_cells??0)} · viewport clamped{/if} · {render.sampling_active?'SAMPLING ACTIVE':'FULL VIEW'}</span></div>
       <details class="event-drawer"><summary>Events / Diagnostics ({events.length})</summary><div class="event-list">{#each events.slice(-30).reverse() as event}<div class="event-item"><i class:error={event.kind==='error'}></i><time>{new Date(event.time).toLocaleTimeString(undefined,{hour12:false})}</time><p>{event.message}</p></div>{:else}<div class="events-empty">No runtime events yet.<span>Session changes and backend diagnostics appear here.</span></div>{/each}</div></details></div>
      </div>

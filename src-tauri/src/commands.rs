@@ -71,7 +71,10 @@ pub async fn choose_dataset(
     if dataset.is_empty() {
         return Err("dataset format is required".to_owned());
     }
-    choose_dataset_allowlist_check(&dataset)?;
+    // Inspection may identify the format itself; opening always names one.
+    if dataset != "auto" {
+        choose_dataset_allowlist_check(&dataset)?;
+    }
     let root = validated_dataset_root(&root)?;
     request(
         app,

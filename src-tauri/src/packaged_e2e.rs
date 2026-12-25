@@ -297,7 +297,7 @@ fn packaged_tauri_session_runs_a_real_semanticposs_flow() {
                 "parameter_overrides": {"min_range": 0.0, "max_range": 100.0}
             },
             "terrain": {"enabled": true},
-            "temporal": {"enabled": false}
+            "temporal": {"enabled": true}
         }
     });
     let configured = timed("configure", || {
