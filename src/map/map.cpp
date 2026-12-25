@@ -1256,7 +1256,14 @@ ClearingStats Map::clear_free_space(const DepthImage& image, const SensorPose& p
     result = local;
   };
   {
-    std::vector<std::jthread> threads;
+    // Not std::jthread: the libc++ on the macOS 15 build machines lacks it.
+    struct JoinedThreads {
+      std::vector<std::thread> threads;
+      ~JoinedThreads() {
+        for (std::thread& thread : threads) thread.join();
+      }
+    } joined;
+    auto& threads = joined.threads;
     for (std::size_t i = 1; i < workers; ++i) threads.emplace_back(work, std::ref(partial[i]));
     work(partial[0]);
   }
