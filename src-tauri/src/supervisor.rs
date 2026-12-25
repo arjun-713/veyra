@@ -516,7 +516,7 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::io::Cursor;
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn rejects_truncated_header() {
@@ -620,8 +620,8 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_while_running(supervisor: &RuntimeSupervisor, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        while supervisor.is_running() && Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + timeout;
+        while supervisor.is_running() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
         }
         !supervisor.is_running()
