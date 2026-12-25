@@ -20,6 +20,32 @@ def open_adapter(dataset, root):
     return adapters[dataset](root)
 
 
+def neural_status(name):
+    """Whether the bundled segmentation network can run on this recording.
+
+    The interface asks before offering the network, so a missing package or
+    model file is explained up front instead of failing after "open".
+    """
+    from importlib.util import find_spec
+
+    from perception.semantic.waffleiron import HELD_OUT_SEQUENCES, installed_checkpoint
+
+    if name != "pandaset":
+        reason = "Only works with PandaSet's LiDAR"
+    elif find_spec("torch") is None:
+        reason = "PyTorch is not included in this build"
+    elif not installed_checkpoint().is_file():
+        reason = "Not downloaded: run scripts/fetch_semantic_model.py"
+    else:
+        return {
+            "available": True,
+            "reason": None,
+            # Scenes outside the network's training data: the fair test of it.
+            "unseen": sorted(HELD_OUT_SEQUENCES),
+        }
+    return {"available": False, "reason": reason}
+
+
 def inspect_dataset(root, dataset=None):
     root = Path(root).expanduser().resolve()
     if dataset in (None, "auto"):
@@ -32,12 +58,16 @@ def inspect_dataset(root, dataset=None):
         elif any(root.glob("*/vel_cloud_node_kitti_bin")):
             dataset = "rellis3d"
         else:
-            # KITTI and POSS share layout; require explicit taxonomy selection.
+            # KITTI and POSS share a layout; require explicit taxonomy selection.
+            shared = any(root.glob("*/velodyne")) or any(
+                root.glob("sequences/*/velodyne")
+            )
             return {
                 "root": str(root),
                 "dataset": None,
                 "status": "partial",
                 "sequences": [],
+                "candidates": ["semanticposs", "semantickitti"] if shared else [],
                 "diagnostics": [
                     "Could not identify the format. Choose it explicitly: SemanticPOSS and SemanticKITTI share a layout, and other data needs a manifest.json."
                 ],
@@ -48,6 +78,7 @@ def inspect_dataset(root, dataset=None):
         "status": "invalid",
         "sequences": [],
         "diagnostics": [],
+        "name": dataset,
     }
     try:
         adapter = open_adapter(dataset, root)
@@ -63,6 +94,7 @@ def inspect_dataset(root, dataset=None):
             if refs:
                 try:
                     frame = adapter.load_frame(sequence, refs[0].frame_id)
+                    result["name"] = frame.dataset
                     pose = frame.provenance.coordinate_frame == "world"
                     timestamp = frame.timestamp is not None
                 except (ValueError, OSError) as error:
@@ -90,4 +122,5 @@ def inspect_dataset(root, dataset=None):
             result["diagnostics"].append("No supported frames found")
     except (ValueError, OSError, KeyError) as error:
         result["diagnostics"].append(str(error))
+    result["neural"] = neural_status(result["name"])
     return result

@@ -64,8 +64,8 @@ scenes; two scenes are not a substitute for that figure. Scenes 011, 021 and 039
 were training data, so accuracy there says nothing about unseen streets.
 
 Inference takes 2.2 s per frame (p50; p95 2.3 s), about 22 times slower than the
-10 Hz sensor. On this hardware it is an offline model: Smooth Replay runs it
-once per frame, then plays the result. Its `truck` class includes pickups, which
+10 Hz sensor. On this hardware it is an offline model: the app runs it once
+per frame while building the map, then plays the result. Its `truck` class includes pickups, which
 Veyra's dataset mapping calls cars.
 
 ## Ground and terrain

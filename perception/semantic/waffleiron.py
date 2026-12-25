@@ -84,6 +84,20 @@ HELD_OUT_SEQUENCES = frozenset(
     ]
 )
 
+CHECKPOINT = "scalr-plus-panda64/ckpt_last.pth"
+
+
+def installed_checkpoint() -> Path:
+    """Where ``scripts/fetch_semantic_model.py`` puts the weights.
+
+    The repository copy wins; otherwise the user's cache, the only writable
+    place for a packaged app. The path may not exist.
+    """
+    local = Path(__file__).resolve().parents[2] / "data/cache/models" / CHECKPOINT
+    cached = Path.home() / ".cache/veyra/models" / CHECKPOINT
+    return local if local.is_file() else cached
+
+
 INTENSITY_MEAN, INTENSITY_STD = 18.23640649, 25.86983417
 # The network was trained 1.6 m above the published pose; Veyra's converted
 # frames sit at the estimated beam origin instead.
@@ -454,5 +468,6 @@ __all__ = [
     "HELD_OUT_SEQUENCES",
     "WaffleIronSemanticProvider",
     "convert_state",
+    "installed_checkpoint",
     "prepare",
 ]

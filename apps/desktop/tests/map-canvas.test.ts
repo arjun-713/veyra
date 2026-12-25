@@ -5,11 +5,12 @@ import {spawn,type ChildProcess} from 'node:child_process';
 import {existsSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {after,before,test} from 'node:test';
 import {createServer,type ViteDevServer} from 'vite';
 
 const chrome=process.env.CHROME_BIN??['/usr/bin/google-chrome','/usr/bin/chromium','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync);
-const root=new URL('..',import.meta.url).pathname;
+const root=fileURLToPath(new URL('..',import.meta.url));
 let server:ViteDevServer,browser:ChildProcess,socket:WebSocket,profile:string;
 let nextId=0;
 const pending=new Map<number,{resolve:(value:any)=>void;reject:(error:Error)=>void}>();
@@ -53,7 +54,7 @@ before(async()=>{
  assert.equal(navigation.errorText,undefined);
  const deadline=Date.now()+15000;
  while(Date.now()<deadline){
-  if(await evaluate('!!window.canvasProbe?.snapshot'))return;
+  if(await evaluate('!!window.canvasProbe?.read().camera'))return;
   await new Promise(resolve=>setTimeout(resolve,25));
  }
  assert.fail(`Canvas did not mount: ${errors.join('\n')} ${await evaluate('location.href+document.body.innerHTML')}`);
@@ -65,75 +66,37 @@ after(async()=>{
  if(profile)rmSync(profile,{recursive:true,force:true});
 });
 
-test('stats feedback settles and replay keeps GPU buffers and camera across frames',{skip:!chrome,timeout:15000},async()=>{
+const mouse=(type:string,[x,y]:number[],buttons=1)=>command('Input.dispatchMouseEvent',{type,x,y,button:'left',buttons,clickCount:1});
+
+test('playing keeps the GPU buffers and gathers the scans into one map',{skip:!chrome,timeout:15000},async()=>{
  const first=await evaluate('canvasProbe.present(0)');
- await evaluate('canvasProbe.settle()');
- assert.equal(await evaluate('canvasProbe.frameStatsCalls'),first.frameStatsCalls,'stats must not invalidate frame effects');
- assert.equal(await evaluate('canvasProbe.snapshot.cellVersion'),first.cellVersion);
- const next=await evaluate('canvasProbe.present(1)');
- assert.equal(next.points,2);assert.equal(next.cells,1);
- assert.equal(typeof first.pointBuffer,'number');
- assert.equal(next.pointBuffer,first.pointBuffer);assert.equal(next.creates,first.creates);
- assert.deepEqual(next.camera,first.camera,'new frames must not reset the orbit camera');
- assert.equal(await evaluate('canvasProbe.deletes'),0,'replay must not dispose GPU buffers');
+ assert.equal(first.cells,2);
+ const later=await evaluate('canvasProbe.present(1)');
+ assert.equal(later.cells,4);
+ assert.equal(later.creates,first.creates);assert.equal(later.deletes,0);
+ assert.equal((await evaluate('canvasProbe.clear()')).cells,0);
  assert.deepEqual(errors,[]);
 });
 
-test('empty scan uploads no point buffer tail',{skip:!chrome,timeout:15000},async()=>{
- await evaluate('canvasProbe.clear()');
+test('every view draws without errors',{skip:!chrome,timeout:15000},async()=>{
  await evaluate('canvasProbe.present(0)');
- await evaluate('canvasProbe.uploads=[]');
- const empty=await evaluate('canvasProbe.present(1,0)');
- assert.equal(empty.points,0);
- const uploads=await evaluate('canvasProbe.uploads') as number[];
- assert.ok(uploads.every(bytes=>bytes<=64),`empty scan uploaded unused capacity: ${uploads}`);
- await evaluate('canvasProbe.uploads=[]');
- assert.equal((await evaluate('canvasProbe.present(2)')).points,2);
- assert.ok((await evaluate('canvasProbe.uploads') as number[]).includes(24),'the next nonempty scan still uploads its points');
-});
-
-test('empty map uploads no instance buffer tail',{skip:!chrome,timeout:15000},async()=>{
- await evaluate('canvasProbe.clear()');
- await evaluate('canvasProbe.present(0)');
- await evaluate('canvasProbe.uploads=[]');
- const empty=await evaluate('canvasProbe.present(1,2,{cells:{offset:136,count:0,stride:68}})');
- assert.equal(empty.cells,0);
- const uploads=await evaluate('canvasProbe.uploads') as number[];
- assert.ok(uploads.every(bytes=>bytes<=24),`empty map uploaded unused capacity: ${uploads}`);
- await evaluate('canvasProbe.uploads=[]');
- assert.equal((await evaluate('canvasProbe.present(2)')).cells,1);
- assert.ok((await evaluate('canvasProbe.uploads') as number[]).includes(64),'the next nonempty map still uploads its instances');
-});
-
-test('follow translates the camera without resetting its offset',{skip:!chrome,timeout:15000},async()=>{
- await evaluate('canvasProbe.clear()');
- await evaluate('canvasProbe.settings({follow:true,view:"orbit"})');
- const first=await evaluate('canvasProbe.present(0)');
- const next=await evaluate('canvasProbe.present(1)');
- assert.ok(Math.abs(next.camera[0]-first.camera[0]-1)<1e-6);
- assert.ok(Math.abs(next.camera[1]-first.camera[1])<1e-6);
- assert.ok(Math.abs(next.camera[2]-first.camera[2])<1e-6);
+ for(const view of ['scan','drivable','moving','detail','height','objects'])await evaluate(`canvasProbe.set({view:"${view}"})`);
  assert.deepEqual(errors,[]);
 });
 
-test('driver view chases the vehicle along its travel direction, then orbit is restored',{skip:!chrome,timeout:15000},async()=>{
- await evaluate('canvasProbe.clear()');
- await evaluate('canvasProbe.settings({follow:false,view:"driver"})');
- // SemanticPOSS-like pose: sensor x-axis points -world x while driving +world y.
- const pose=(y:number)=>JSON.stringify({pose:[-1,0,0,0,0,-1,0,y,0,0,1,0,0,0,0,1]});
- const first=await evaluate(`canvasProbe.present(0,2,${pose(0)})`);
- assert.deepEqual(first.camera.map((v:number)=>Math.round(v*1e6)/1e6),[10,4,0],'first frame snaps behind the fallback sensor axis');
- await evaluate(`canvasProbe.present(1,2,${pose(1)})`);
- for(let i=0;i<30;i++)await evaluate('canvasProbe.settle()');
- const chased=(await evaluate('canvasProbe.snapshot')).camera as number[];
- // Heading +world y -> camera 10 m behind at world y=-9 -> display z=+9.
- assert.ok(Math.hypot(chased[0],chased[1]-4,chased[2]-9)<.1,`camera not behind vehicle: ${chased}`);
- const orbit=(await evaluate('canvasProbe.settings({view:"orbit"})')).camera as number[];
- for(let i=0;i<5;i++)await evaluate('canvasProbe.settle()');
- const still=(await evaluate('canvasProbe.snapshot')).camera as number[];
- assert.ok(Math.hypot(still[0]-orbit[0],still[1]-orbit[1],still[2]-orbit[2])<1e-3,'orbit view is no longer driven by the chase camera');
- // Orbit fits the probe's few-cell map, so it sits at the minimum fit
- // distance (12 m) up the orbit diagonal rather than the old fixed 54 m.
- assert.ok(Math.hypot(orbit[0]-chased[0],orbit[2]-chased[2])>5,'orbit view re-places the camera');
+test('follow stays behind the vehicle; a click inspects, a drag takes over',{skip:!chrome,timeout:20000},async()=>{
+ await evaluate('canvasProbe.clear()');await evaluate('canvasProbe.set({camera:"follow"})');
+ for(let i=0;i<3;i++)await evaluate(`canvasProbe.present(${i})`);
+ await evaluate('canvasProbe.settle(60)');
+ const [x,height,z]=(await evaluate('canvasProbe.read()')).camera;
+ assert.ok(x<-5&&height>3&&Math.abs(z)<.5,`not behind a vehicle driving along +x: ${[x,height,z]}`);
+ const spot=await evaluate('canvasProbe.at(4.25,3.05,-1.9)');
+ await mouse('mousePressed',spot);await mouse('mouseReleased',spot,0);await evaluate('canvasProbe.settle()');
+ let now=await evaluate('canvasProbe.read()');
+ assert.equal(now.mode,'follow');
+ assert.ok(now.picked&&Math.abs(now.picked[1]-3.05)<.01,`picked ${now.picked}`);
+ await mouse('mousePressed',[300,300]);await mouse('mouseMoved',[360,320]);await mouse('mouseReleased',[360,320],0);
+ now=await evaluate('canvasProbe.settle().then(()=>canvasProbe.read())');
+ assert.equal(now.mode,'free');
  assert.deepEqual(errors,[]);
 });

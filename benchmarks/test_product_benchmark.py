@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import fields as dataclass_fields
 from dataclasses import replace
 from pathlib import Path
 
@@ -165,6 +166,28 @@ class ProductBenchmarkTests(unittest.TestCase):
         accumulator = SemanticQualityAccumulator()
         accumulator.update(reference, prediction)
         self.assertEqual(accumulator.report(), batch)
+
+    def test_unlabelled_points_are_left_out_of_the_labelled_score(self):
+        from benchmarks.test_runtime import frame
+
+        points = np.tile(frame().points[:1], (4, 1))
+        fields = {
+            field.name: np.repeat(value[:1], 4, axis=0)
+            for field in dataclass_fields(frame())
+            if isinstance(value := getattr(frame(), field.name), np.ndarray)
+        }
+        source = replace(frame(), **{**fields, "points": points})
+        reference = replace(source, semantic_class=np.array([0, 0, 1, 2]))
+        prediction = replace(source, semantic_class=np.array([1, 2, 1, 1]))
+        accumulator = SemanticQualityAccumulator()
+        self.assertFalse(accumulator.labelled)
+        accumulator.update(reference, prediction)
+        self.assertTrue(accumulator.labelled)
+        overall = accumulator.report()["overall"]
+        self.assertEqual(overall["accuracy"], 0.25)
+        self.assertEqual(
+            overall["labelled"], {"points": 2, "accuracy": 0.5, "miou": 0.25}
+        )
 
     def test_mixed_resolution_topology_checks_observed_bins_independently(self):
         report = mixed_resolution_topology_report(

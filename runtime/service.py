@@ -347,10 +347,28 @@ class ProductRuntime:
                 }
                 self._publish_status()
 
+        def present(metadata: dict, payload: bytes) -> None:
+            # Latest-only outbox: a slow viewer skips frames, never delays them.
+            if (
+                generation == self._auto_replay_generation
+                and self.replay_reader is None
+                and self.state != "running"
+            ):
+                self.outbox.publish(
+                    {**metadata, "generation": self.generation, "building": True},
+                    payload,
+                )
+
         def build() -> None:
             try:
                 prepared = prepare(
-                    config, self.repo, frames, path, progress, cancelled.is_set
+                    config,
+                    self.repo,
+                    frames,
+                    path,
+                    progress,
+                    cancelled.is_set,
+                    present,
                 )
                 if generation == self._auto_replay_generation and not cancelled.is_set():
                     self._auto_replay = {

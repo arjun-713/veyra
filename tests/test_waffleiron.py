@@ -13,6 +13,7 @@ import numpy as np
 
 from perception.pipeline import PerceptionConfigurationError, PerceptionPipeline
 from perception.semantic import waffleiron
+from runtime.datasets import neural_status
 from scripts.fetch_semantic_model import fetch
 from scripts.measure_pandaset import RAW_TO_NETWORK, summarize
 
@@ -115,6 +116,30 @@ class WiringTests(unittest.TestCase):
         with self.assertRaisesRegex(PerceptionConfigurationError, "only pandaset"):
             pipeline.process(frame)
         provider.infer.assert_not_called()
+
+    def test_availability_is_reported_with_the_reason_before_opening(self):
+        self.assertIn("PandaSet", neural_status("semanticposs")["reason"])
+        with mock.patch("importlib.util.find_spec", return_value=None):
+            self.assertIn("PyTorch", neural_status("pandaset")["reason"])
+        missing = Path("/nonexistent/model.pth")
+        with (
+            mock.patch("importlib.util.find_spec", return_value=object()),
+            mock.patch.object(
+                waffleiron, "installed_checkpoint", return_value=missing
+            ),
+        ):
+            status = neural_status("pandaset")
+            self.assertFalse(status["available"])
+            self.assertIn("fetch_semantic_model.py", status["reason"])
+        with (
+            mock.patch("importlib.util.find_spec", return_value=object()),
+            mock.patch.object(
+                waffleiron, "installed_checkpoint", return_value=Path(__file__)
+            ),
+        ):
+            status = neural_status("pandaset")
+        self.assertTrue(status["available"])
+        self.assertIn("097", status["unseen"])
 
     def test_every_network_class_maps_to_a_veyra_class_or_unknown(self):
         self.assertEqual(len(waffleiron.CLASS_TO_VEYRA), len(waffleiron.CLASS_NAMES))

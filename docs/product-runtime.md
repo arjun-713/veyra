@@ -4,7 +4,8 @@ The desktop and batch benchmarks share the C++ map engine and
 [observation protocol](architecture.md#observation-protocol). `python -m runtime`
 owns dataset replay, perception, a bounded command queue, mapper supervision,
 telemetry and benchmark jobs. It starts `build/apps/runtime/veyra_runtime --engine`;
-Tauri forwards commands/events to the Svelte renderer.
+Tauri forwards commands/events to the Svelte renderer; `python -m runtime.web`
+serves the same renderer on localhost.
 
 Build/run and native packaging commands live in the
 [desktop guide](../apps/desktop/README.md). Imported config cannot replace the
@@ -24,6 +25,22 @@ counted; map ingestion and ordered control responses remain separate.
 Performance/Balanced/Quality profiles set playback/display budgets and governor
 limits for cells, logical memory, RSS and frame time. Automatic/disabled/conserve
 are explicit governor controls. Reports include budgets and intervention counters.
+
+## Localhost server
+
+`runtime/web.py` (standard library only) wraps one `ProductRuntime`:
+
+| Request | Purpose |
+| --- | --- |
+| `POST /api/command` | One runtime command as JSON, answered with its response |
+| `GET /api/events` | Server-sent events: status, telemetry, "a frame is ready" |
+| `GET /api/frame` | The newest visualization packet, as binary |
+| `GET /api/folders?path=` | Sub-folders, for the folder picker |
+| `GET /api/report` | The benchmark report the runtime last announced |
+
+It binds to `127.0.0.1`, checks `Host` and `Origin`, accepts commands only as
+`application/json`, and overrides the mapper path in any submitted config.
+Exposing it with `--host` gives that network the same access to local folders.
 
 ## Visualization contract
 
@@ -46,18 +63,19 @@ Physical layers use an additive section:
   rejects incompatible, overlapping or truncated sections and count mismatches.
 
 The Rust bridge accepts visualization schemas 2/3. Inspection uses the last
-painted frame. [Desktop inspection](../apps/desktop/README.md#judge-view-and-cell-inspection)
-explains how to view the layers. Focused transport verification uses fresh
+painted frame. The [views](../apps/desktop/README.md#the-flow) say what each one
+shows. Focused transport verification uses fresh
 `VEYRA_RUNTIME_BINARY` / `VEYRA_BENCHMARK_BINARY` and the engine-service,
 visualization, bridge, desktop physical-layer and Rust telemetry tests; fixtures
 check alignment, missing support and malformed sections, not scene quality.
 
 ## Display sampling and accumulation
 
-`apps/desktop/src/renderer/accumulation.ts` overlays bounded recent scans only
-in world coordinates. Seeking backward or changing sequence resets history;
-older scans drop classes 1–8 to limit traffic smearing. Replay defaults to five
-accumulated scans. Accumulation never feeds the mapper.
+`apps/desktop/src/renderer/cell-field.ts` gathers cells of recent scans for
+display, in world coordinates. A newer cell replaces an overlapping older one of
+any size. Seeking backward or changing scene resets it; road users (classes 1–8)
+are kept from the newest scan only, so traffic does not smear. It never feeds
+the mapper.
 
 Cell selection reports all/recent/folded/folded-nearest modes and a native
 resolution radius. The renderer also clamps to GPU capacity. These display
@@ -68,10 +86,7 @@ budgets do not change the accepted input or internal map resolution.
 Perception, binary bridge, C++ mapping, visualization preparation and renderer
 timing have separate scopes. Host-supported RSS is measured; missing OS/GPU
 counters stay null. Python latency and C++ map percentile windows are bounded
-to 600 samples. Live desktop charts use a trailing 60 seconds and at most 3,600
-samples, freeze when paused and reset with the session. Sampling follows
-processed frames and bridge coalescing. Full definitions and Performance versus
-Evaluation behavior are in the [benchmark contract](benchmark-contract.md).
+to 600 samples. Definitions are in the [benchmark contract](benchmark-contract.md).
 
 ## Smooth replay
 
@@ -80,14 +95,13 @@ processed visualization cache → decode → GPU buffers → display
 ```
 
 Replay presents previously processed snapshots without rerunning perception or
-mapping. Its selected FPS is presentation rate. The UI badges `REPLAY · CACHED`;
-cached measurements are `RECORDED`, and absent processing measurements show
-`N/A DURING REPLAY` rather than stale live values.
+mapping. Its selected FPS is presentation rate. The frame time shown beside the
+map is the one recorded when that frame was mapped.
 
-The desktop defaults to a full-sequence session at 30 FPS, preparing or reusing
-a compatible cache after the first preview. Progress appears beside playback;
-Play uses the ready cache and loops until Pause. Session rates include
-10/15/30/60 FPS; an open cache accepts `replay_rate` at 15/30/60. For example,
+The app always prepares the whole scene, or reuses a compatible cache. While it
+builds, `prepare(..., present=…)` publishes each finished frame with
+`building: true`, so the map is visible as it grows. Playback runs at the
+sensor's 10 Hz. Session rates include 10/15/30/60 FPS; an open cache accepts `replay_rate` at 15/30/60. For example,
 488 snapshots nominally take 16.3 s at 30 FPS or 8.1 s at 60 FPS; disk, IPC and
 renderer capacity determine actual presentation. The render loop uses
 `requestAnimationFrame`; interpolation may affect camera/ego pose, never map data.
@@ -115,7 +129,7 @@ python3 scripts/verify_replay_cache.py data/cache/replays/<file>.veyra-replay
 ```
 
 Every source frame must first pass through the pipeline; preparation can take
-time. Failure leaves Live available. Generated caches stay outside Git.
+time. Generated caches stay outside Git.
 
 ### Commands and backpressure
 
@@ -146,7 +160,7 @@ available to close/reopen. Close cancels admission without waiting for an OS
 read and prevents retired frames reaching a replacement session.
 
 The backend publishes positions in order and marks the final snapshot ended;
-the desktop may loop. Transport/viewer retain the latest frame, so displayed
+the viewer may loop. Transport/viewer retain the latest frame, so displayed
 snapshots can be dropped when consumers lag. `visualization_dropped` discloses
 those presentation drops separately from backend processing drops.
 
@@ -160,6 +174,6 @@ This exports deterministic PPM frames and a 30 FPS H.264 clip via ffmpeg from
 real cached snapshots. It adds no inferred intermediate point clouds.
 
 Implementation: `runtime/{service,replay_cache,visualization}.py`,
-`apps/desktop/src/renderer/replay-clock.ts`, and `App.svelte` / `MapCanvas.svelte`.
+`runtime/web.py`, and `apps/desktop/src/renderer/{session.svelte,cell-field}.ts`.
 Regression tests: `tests/test_replay_cache.py`, `tests/test_replay_runtime.py`,
-and `apps/desktop/tests/replay.test.ts`.
+`tests/test_web_server.py`, and `apps/desktop/tests/`.

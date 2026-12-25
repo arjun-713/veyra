@@ -37,6 +37,19 @@ python -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt -r requirements-dev.txt
 ```
 
+### Open the app
+
+As a web page on this computer (macOS, Linux and Windows; needs Node to build
+the page once):
+
+```bash
+(cd apps/desktop && npm ci && npm run build)
+python -m runtime.web            # opens http://localhost:8760
+```
+
+Or as a desktop app: see `apps/desktop/README.md`. Both are the same
+interface: open a recording, watch its map being built, then look around it.
+
 Core needs only C++20/CMake; CUDA is optional. Runtime details are in
 `docs/product-runtime.md`, desktop operation in `apps/desktop/README.md`, and
 the benchmark artifact contract in `docs/benchmark-contract.md`.

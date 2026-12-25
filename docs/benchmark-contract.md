@@ -146,41 +146,22 @@ python -m benchmarks.tradeoff_plot results/*.json --output tradeoff.svg
 
 ## Desktop consumer contract
 
-### Performance versus Evaluation
+Runtime telemetry keeps `timestamp` as Unix wall-clock seconds and `elapsed_ms`
+as monotonic milliseconds from the configured session, one report per processed
+frame. End-to-end and mapper p95 stay unavailable until 20 samples; p99 keeps the
+100-sample gate.
 
-The Performance page is a live view, separate from completed benchmark
-comparisons. Runtime telemetry retains `timestamp` as Unix wall-clock seconds
-for freshness/provenance and `elapsed_ms` as monotonic milliseconds from the
-configured runtime session. Live charts plot elapsed time only, in a trailing
-60-second window; calendar time is never used for their x-axis. The frontend
-accepts telemetry samples only while the runtime state is `running`, so a
-paused chart freezes and resumes when new running samples arrive. History is
-bounded to 3,600 rows and resets on configure, sequence/policy reload, restart,
-or stop. The Python runtime emits one telemetry report after each processed
-frame; actual UI sample cadence therefore follows processed-frame throughput
-and any event coalescing in the desktop bridge. End-to-end and mapper p95
-series remain unavailable until the
-corresponding backend sample count reaches 20; p99 remains governed by the
-existing 100-sample reporting gate.
-
-The Evaluation page reads only completed schema-v2 benchmark reports through
-the same canonical quality/resource rows described below. Its plots compare
-measured process RSS, map-update latency, or active-cell count against
-available map-quality fields. The standard reconstruction metrics are in
-meters: Accuracy is map-to-reference nearest-neighbour distance, Completion
-is reference-to-map nearest-neighbour distance, and Chamfer-L1 is the mean of
-those directed mean distances. Lower values are better. The high-resolution
-surface metrics instead compare against observed Uniform5 support and report
-height accuracy/completion as fractions (higher is better) and surface
-Chamfer in metres (lower is better). Both reference types use identical
-world-frame input selection across policies, but neither is independent
-surveyed ground truth. Missing metrics remain unavailable and are omitted from
-the affected plot. Pareto points are outlined only if the report is measured
-and all four policy input digests match; no weighted score is computed.
+The Results screen reads only completed schema-v2 reports, through the canonical
+quality/resource rows below. It shows memory against the calculated dense 3D
+grid, frame time against the 100 ms between scans of a 10 Hz sensor, and semantic
+accuracy by distance when a model produced the classes. Its table compares the
+four policies on identical frames. Height kept is measured against observed
+Uniform5 support, which is not surveyed ground truth. Missing metrics are shown
+as unavailable, never zero, and no weighted score is computed.
 
 The desktop reads benchmark evidence only through
-`apps/desktop/src/renderer/benchmark-report.ts`, for runs it launched and for
-opened files alike, so both views agree.
+`apps/desktop/src/renderer/benchmark-report.ts`, whether it runs as the
+desktop app or on localhost.
 
 - **Acceptance.** `acceptBenchmarkReport` rejects anything that is not a
   `schema_version: 2` object with `policies`. The only migration it performs is
@@ -190,15 +171,16 @@ opened files alike, so both views agree.
 - **Live runs.** Runtime events are capped at 1 MiB and a complete report grows
   with frame count. The runtime's `benchmark` completion event therefore
   carries no report. It announces `artifact`, `artifact_bytes` and
-  `artifact_sha256`. The desktop then loads that exact file through the
-  `read_benchmark_artifact` Tauri command, which refuses any path the runtime
-  did not announce. A partial event summary is never treated as the report.
+  `artifact_sha256`. The interface then loads that exact file: through
+  the `read_benchmark_artifact` Tauri command, which refuses any path the runtime
+  did not announce, or `GET /api/report`, which takes no path at all. A partial
+  event summary is never treated as the report.
 - **Field paths.**
 
   | Value | Path |
   | --- | --- |
   | Quality/resource rows | `quality_resource.policies` (derived from `policies.*` only when that table is absent) |
-  | mIoU and accuracy (0–1 fractions, shown as %) | `semantic_quality.overall` and `semantic_quality.range_bins` |
+  | mIoU and accuracy (0–1 fractions, shown as %) | `semantic_quality.overall` and `semantic_quality.range_bins`; the nested `labelled` score when present, which leaves out points whose label is 0 |
   | Semantic source (`ground_truth` is labelled as not being a model score) | `perception.status.semantic` |
   | Analytical dense 3D estimate | `reference_baselines.uniform_5cm_3d` |
   | Uniform5 quality reference | `reference_baselines.uniform_5cm_2d` |
@@ -305,6 +287,6 @@ without changing `schema_version`:
   `sparse_3d_logical_bytes`, `dense_3d_window_estimated_bytes`,
   `logical_over_sparse_3d_logical` and `logical_over_dense_3d`.
 
-The desktop Evaluation screen renders this block as "Storage: 3D vs 2.5D"
-(logical MiB, labelled "MB" like the rest of the app, with "x smaller"
-ratios); `render_report.py` renders the same table.
+The Results screen draws the dense grid and the open map as areas to scale from
+this block (logical MiB, labelled "MB" like the rest of the app);
+`render_report.py` renders the full table.

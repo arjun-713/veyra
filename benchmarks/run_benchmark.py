@@ -525,6 +525,8 @@ class SemanticQualityAccumulator:
 
     def __init__(self) -> None:
         self._confusion: list[dict[tuple[int, int], int]] = [{} for _ in self._BINS]
+        # A manifest dataset may come without labels; its classes are then all 0.
+        self.labelled = False
 
     def update(self, reference: Any, prediction: Any) -> None:
         if reference.points.shape != prediction.points.shape:
@@ -532,6 +534,7 @@ class SemanticQualityAccumulator:
         ranges = np.linalg.norm(reference.points[:, :3], axis=1)
         truth = np.asarray(reference.semantic_class, dtype=np.int32)
         predicted = np.asarray(prediction.semantic_class, dtype=np.int32)
+        self.labelled = self.labelled or bool(np.any(truth > 0))
         for index, (lower, upper) in enumerate(self._BINS):
             mask = (ranges >= lower) & (ranges < upper)
             if not np.any(mask):
@@ -567,6 +570,15 @@ class SemanticQualityAccumulator:
             )
             union = true_positive + false_positive + false_negative
             class_iou[str(class_id)] = true_positive / union if union else 1.0
+        # Points whose label is 0 have no right answer. This score leaves them
+        # out and averages the classes that are present in the labels.
+        labelled = {pair: count for pair, count in confusion.items() if pair[0] > 0}
+        labelled_total = sum(labelled.values())
+        labelled_iou = []
+        for class_id in sorted({actual for actual, _ in labelled}):
+            hits = labelled.get((class_id, class_id), 0)
+            union = sum(count for pair, count in labelled.items() if class_id in pair)
+            labelled_iou.append(hits / union)
         correct = sum(
             count
             for (actual, inferred), count in confusion.items()
@@ -577,6 +589,18 @@ class SemanticQualityAccumulator:
             "accuracy": correct / total,
             "miou": float(np.mean(list(class_iou.values()))),
             "classes": class_iou,
+            "labelled": {
+                "points": labelled_total,
+                "accuracy": sum(
+                    count
+                    for (actual, inferred), count in labelled.items()
+                    if actual == inferred
+                )
+                / labelled_total
+                if labelled_total
+                else None,
+                "miou": float(np.mean(labelled_iou)) if labelled_iou else None,
+            },
         }
 
     def report(self) -> dict[str, Any]:
@@ -834,8 +858,9 @@ def field_retention_report(
                 fine,
                 owners,
                 lambda item: bool(item["classes"]),
-                lambda item, owner: int(owner["semantic_class"])
-                == _dominant_class(item),
+                lambda item, owner: (
+                    int(owner["semantic_class"]) == _dominant_class(item)
+                ),
             ),
         }
     if all("drivable_evidence" in leaf for leaf in snapshot.get("leaves", [])):
@@ -901,10 +926,12 @@ def field_retention_report(
                 "by_range": _retention_by_range(
                     fine,
                     owners,
-                    lambda item, classes=classes: bool(item["classes"])
-                    and _dominant_class(item) in classes,
-                    lambda _item, owner, classes=classes: int(owner["semantic_class"])
-                    in classes,
+                    lambda item, classes=classes: (
+                        bool(item["classes"]) and _dominant_class(item) in classes
+                    ),
+                    lambda _item, owner, classes=classes: (
+                        int(owner["semantic_class"]) in classes
+                    ),
                 ),
             }
         task_classes = {"status": "measured", "members": members}
@@ -2480,8 +2507,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     )
     semantic_quality = (
         selection["semantic_quality"].report()
-        if args.dataset in {"semanticposs", "rellis3d", "semantickitti"}
-        and not args.skip_perception
+        if not args.skip_perception
+        and (
+            args.dataset in {"semanticposs", "rellis3d", "semantickitti"}
+            or selection["semantic_quality"].labelled
+        )
         else {
             "status": "unavailable",
             "reason": "paired adapter labels are unavailable for this selection",
