@@ -84,7 +84,7 @@ class ProductConfigTests(unittest.TestCase):
         self.assertEqual(config["pipeline"]["semantic"], {"mode": "ground_truth"})
         self.assertTrue(config["pipeline"]["ground"]["enabled"])
         self.assertTrue(config["pipeline"]["terrain"]["enabled"])
-        self.assertFalse(config["pipeline"]["temporal"]["enabled"])
+        self.assertTrue(config["pipeline"]["temporal"]["enabled"])
 
     def test_untrusted_configuration_is_rejected(self):
         from runtime.config import validate_config

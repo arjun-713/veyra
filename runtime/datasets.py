@@ -22,9 +22,13 @@ def open_adapter(dataset, root):
 
 def inspect_dataset(root, dataset=None):
     root = Path(root).expanduser().resolve()
-    if dataset is None:
+    if dataset in (None, "auto"):
+        nested = sorted(path.parent for path in root.glob("*/manifest.json"))
         if (root / "manifest.json").is_file():
             dataset = "generic"
+        elif len(nested) == 1:
+            # The folder above a converted dataset, e.g. pandaset/{raw,veyra}.
+            root, dataset = nested[0], "generic"
         elif any(root.glob("*/vel_cloud_node_kitti_bin")):
             dataset = "rellis3d"
         else:
@@ -35,7 +39,7 @@ def inspect_dataset(root, dataset=None):
                 "status": "partial",
                 "sequences": [],
                 "diagnostics": [
-                    "Select SemanticPOSS or SemanticKITTI explicitly; directory structure does not identify taxonomy."
+                    "Could not identify the format. Choose it explicitly: SemanticPOSS and SemanticKITTI share a layout, and other data needs a manifest.json."
                 ],
             }
     result = {

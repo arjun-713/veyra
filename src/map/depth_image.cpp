@@ -53,8 +53,7 @@ DepthImage::DepthImage(std::size_t azimuth_bins, std::size_t elevation_bins,
     throw std::invalid_argument("depth image elevation span must be finite and increasing");
   }
   nearest_range_.assign(azimuth_bins_ * elevation_bins_, -1.0F);
-  measured_elevation_.assign(nearest_range_.size(), 0.0F);
-  measured_azimuth_.assign(nearest_range_.size(), 0.0F);
+  direction_.assign(nearest_range_.size(), Direction{});
 }
 
 DepthImage::DepthImage(std::size_t azimuth_bins, std::vector<double> row_edges_rad)
@@ -72,8 +71,7 @@ DepthImage::DepthImage(std::size_t azimuth_bins, std::vector<double> row_edges_r
     }
   }
   nearest_range_.assign(azimuth_bins_ * elevation_bins_, -1.0F);
-  measured_elevation_.assign(nearest_range_.size(), 0.0F);
-  measured_azimuth_.assign(nearest_range_.size(), 0.0F);
+  direction_.assign(nearest_range_.size(), Direction{});
 }
 
 DepthImage DepthImage::for_beams(std::size_t azimuth_bins,
@@ -143,17 +141,17 @@ void DepthImage::insert(double x, double y, double z, const SensorPose& pose) {
 
   float& slot = nearest_range_[index];
   const auto range = static_cast<float>(bearing.range_m);
-  if (slot < 0.0F) {
-    slot = range;
-    measured_elevation_[index] = static_cast<float>(bearing.elevation_rad);
-    measured_azimuth_[index] = static_cast<float>(bearing.azimuth_rad);
-    ++filled_;
-    return;
-  }
-  if (range < slot) {
-    slot = range;
-    measured_elevation_[index] = static_cast<float>(bearing.elevation_rad);
-    measured_azimuth_[index] = static_cast<float>(bearing.azimuth_rad);
+  if (slot >= 0.0F && range >= slot) return;
+  if (slot < 0.0F) ++filled_;
+  slot = range;
+  const double dx = x - pose.x;
+  const double dy = y - pose.y;
+  const double horizontal = std::sqrt(dx * dx + dy * dy);
+  if (horizontal > 0.0) {
+    direction_[index] = {dx / horizontal, dy / horizontal, horizontal / bearing.range_m,
+                         (z - pose.z) / horizontal};
+  } else {
+    direction_[index] = {1.0, 0.0, 0.0, 0.0};  // straight up or down: crosses no column
   }
 }
 
@@ -162,16 +160,9 @@ void DepthImage::insert(const Observation& observation, const SensorPose& pose) 
   scan_timestamp_ = std::max(scan_timestamp_.value_or(0), observation.timestamp);
 }
 
-double DepthImage::measured_elevation_at(double azimuth_rad, double elevation_rad) const {
-  bool in_range = false;
-  const auto index = index_of(azimuth_rad, elevation_rad, in_range);
-  return in_range ? measured_elevation_[index] : elevation_rad;
-}
-
-double DepthImage::measured_azimuth_at(double azimuth_rad, double elevation_rad) const {
-  bool in_range = false;
-  const auto index = index_of(azimuth_rad, elevation_rad, in_range);
-  return in_range ? measured_azimuth_[index] : azimuth_rad;
+std::size_t DepthImage::column_of(double azimuth_rad) const noexcept {
+  const double step = kTwoPi / static_cast<double>(azimuth_bins_);
+  return std::min(static_cast<std::size_t>(wrap_azimuth(azimuth_rad) / step), azimuth_bins_ - 1);
 }
 
 std::size_t DepthImage::row_of(double elevation_rad) const noexcept {
@@ -267,13 +258,11 @@ ClearingOutcome test_cell_against_scan(const CellStats& stats, double centre_x, 
       std::ceil(half_span / azimuth_step), static_cast<double>(image.azimuth_bins() / 4)));
 
   const std::size_t rows = image.elevation_bins();
-  // One measured beam, sampled at (sample_azimuth, row).
-  const auto examine = [&](double sample_azimuth, std::size_t row) {
-    const double row_elevation = image.elevation_of_row(row);
-    const float measured = image.range_at(sample_azimuth, row_elevation);
+  // The one measured beam in a bin, if any.
+  const auto examine = [&](std::size_t row, std::size_t column) {
+    const float measured = image.range_in(row, column);
     if (measured < 0.0F) return;
-    const double elevation = image.measured_elevation_at(sample_azimuth, row_elevation);
-    const double measured_azimuth = image.measured_azimuth_at(sample_azimuth, row_elevation);
+    const DepthImage::Direction& beam = image.direction_in(row, column);
     // A return elsewhere in the angular bin does not prove this cell free.
     // Intersect the measured ray with the actual square footprint, and require
     // a return past its EXIT (not merely past the centre).
@@ -289,9 +278,7 @@ ClearingOutcome test_cell_against_scan(const CellStats& stats, double centre_x, 
       return entry <= exit + 1e-9;
     };
     if (half_width_m > 0.0) {
-      if (!intersect_axis(dx, std::cos(measured_azimuth)) ||
-          !intersect_axis(dy, std::sin(measured_azimuth)))
-        return;
+      if (!intersect_axis(dx, beam.cos_azimuth) || !intersect_axis(dy, beam.sin_azimuth)) return;
     } else {
       // No footprint supplied: a zero-width square only intersects a ray that
       // passes exactly through the centre, which a float-stored measured
@@ -301,7 +288,7 @@ ClearingOutcome test_cell_against_scan(const CellStats& stats, double centre_x, 
       entry = horizontal;
       exit = horizontal;
     }
-    const double cosine = std::cos(elevation);
+    const double cosine = beam.cos_elevation;
     if (!(cosine > 1e-6)) return;  // looking straight up or down: no column crossing
 
     const double crossing_range = exit / cosine;
@@ -313,8 +300,8 @@ ClearingOutcome test_cell_against_scan(const CellStats& stats, double centre_x, 
     if (reached_past) projection_would_clear = true;
 
     // Did this beam pass through the claimed extent, or over or under it?
-    const double entry_height = pose.z + entry * std::tan(elevation);
-    const double exit_height = pose.z + exit * std::tan(elevation);
+    const double entry_height = pose.z + entry * beam.tan_elevation;
+    const double exit_height = pose.z + exit * beam.tan_elevation;
     const double beam_low = std::min(entry_height, exit_height);
     const double beam_high = std::max(entry_height, exit_height);
     if (beam_high < claim_low || beam_low > claim_high) return;
@@ -362,21 +349,28 @@ ClearingOutcome test_cell_against_scan(const CellStats& stats, double centre_x, 
     first_row = first_row == 0 ? 0 : first_row - 1;
     last_row = std::min(last_row + 1, rows - 1);
   }
+  const std::size_t columns = image.azimuth_bins();
+  const std::size_t centre_column = image.column_of(azimuth);
+  const auto column_at = [&](int bin) {
+    const auto wrapped = static_cast<std::ptrdiff_t>(centre_column) + bin +
+                         static_cast<std::ptrdiff_t>(columns);
+    return static_cast<std::size_t>(wrapped) % columns;
+  };
   // Blocked wins, so the first occluding beam settles the outcome.
   for (int bin = -side_bins; bin <= side_bins && !blocked; ++bin) {
-    const double sample_azimuth = azimuth + static_cast<double>(bin) * azimuth_step;
+    const std::size_t column = column_at(bin);
     for (std::size_t row = first_row; row <= last_row && !blocked; ++row) {
-      examine(sample_azimuth, row);
+      examine(row, column);
     }
   }
   // Rows outside the band can only show a beam flying over or under the
   // claim; they decide SparedByElevation versus NoEvidence, never clearing.
   if (!blocked && traversed == 0 && !measured_beam_crossed_claim) {
     for (int bin = -side_bins; bin <= side_bins && !projection_would_clear; ++bin) {
-      const double sample_azimuth = azimuth + static_cast<double>(bin) * azimuth_step;
+      const std::size_t column = column_at(bin);
       for (std::size_t row = 0; row < rows && !projection_would_clear; ++row) {
         if (row >= first_row && row <= last_row) continue;
-        examine(sample_azimuth, row);
+        examine(row, column);
       }
     }
   }

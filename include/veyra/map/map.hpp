@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "veyra/core/types.hpp"
@@ -243,6 +244,11 @@ struct MapSnapshot {
   // Queries then use that order; a hand-built snapshot keeps the default and
   // is scanned instead, so the answer never depends on the flag.
   bool leaves_ordered_by_id = false;
+  // False for Map::summary_into() and recent_into(): every count, byte and layer total is
+  // filled in, but `leaves` is empty or partial, so it must not be counted.
+  // count_at_level() then answers from `level_counts`.
+  bool leaves_collected = true;
+  std::array<std::size_t, 4> level_counts{};
 
   [[nodiscard]] std::size_t count_at_level(int level) const;
   [[nodiscard]] bool has_no_parent_descendant_overlap() const;
@@ -333,9 +339,18 @@ class Map {
   // Same result as snapshot(), written into `out` so a caller that snapshots
   // every frame reuses its leaf storage instead of allocating a new array.
   void snapshot_into(MapSnapshot& out) const;
+  // The same totals without collecting, ordering or copying leaves. Per-frame
+  // bookkeeping needs the totals; only cell readers need the leaves.
+  void summary_into(MapSnapshot& out) const;
+  // Totals plus the leaves of the newest whole scans that fit `budget`, in id
+  // order; if even the newest scan does not fit, that scan's leaves. Everything
+  // is collected when the map itself fits. This is all a budgeted view reads.
+  void recent_into(MapSnapshot& out, std::size_t budget) const;
   [[nodiscard]] std::uint64_t point_count() const;
 
  private:
+  // Collects leaves last seen at or after `since`; none when absent.
+  void collect_into(MapSnapshot& out, std::optional<std::uint64_t> since) const;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
@@ -356,6 +371,8 @@ class Uniform5Map {
   ClearingStats clear_free_space(const DepthImage& image, const SensorPose& pose);
   [[nodiscard]] MapSnapshot snapshot() const;
   void snapshot_into(MapSnapshot& out) const;
+  void summary_into(MapSnapshot& out) const;
+  void recent_into(MapSnapshot& out, std::size_t budget) const;
   [[nodiscard]] std::uint64_t point_count() const;
 
  private:
@@ -378,6 +395,8 @@ class Uniform40Map {
   ClearingStats clear_free_space(const DepthImage& image, const SensorPose& pose);
   [[nodiscard]] MapSnapshot snapshot() const;
   void snapshot_into(MapSnapshot& out) const;
+  void summary_into(MapSnapshot& out) const;
+  void recent_into(MapSnapshot& out, std::size_t budget) const;
   [[nodiscard]] std::uint64_t point_count() const;
 
  private:
@@ -403,6 +422,8 @@ class DistanceLodMap {
   void merge_children(core::CellId parent);
   [[nodiscard]] MapSnapshot snapshot() const;
   void snapshot_into(MapSnapshot& out) const;
+  void summary_into(MapSnapshot& out) const;
+  void recent_into(MapSnapshot& out, std::size_t budget) const;
   [[nodiscard]] std::uint64_t point_count() const;
 
  private:

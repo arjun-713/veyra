@@ -2,11 +2,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -881,6 +885,7 @@ double CellStats::variance_z() const {
 
 std::size_t MapSnapshot::count_at_level(int level) const {
   core::validate_level(level);
+  if (!leaves_collected) return level_counts.at(static_cast<std::size_t>(level));
   if (leaves_ordered_by_id) {
     // Level is the primary sort key, so each level is one contiguous run.
     const auto first = std::partition_point(
@@ -951,6 +956,10 @@ class LevelBitmap {
 }  // namespace
 
 bool MapSnapshot::has_no_parent_descendant_overlap() const {
+  // An empty leaf list would pass trivially; refuse to certify unread cells.
+  if (!leaves_collected) {
+    throw std::logic_error("overlap check needs collected leaves");
+  }
   if (leaves_ordered_by_id) {
     // Id order makes duplicates adjacent. Ancestors are then tested against a
     // per-level bitmap of the (bounded, windowed) leaf extent: two passes and
@@ -1166,7 +1175,15 @@ ClearingStats Map::clear_free_space(const DepthImage& image, const SensorPose& p
   tolerance.noise = &impl_->config.clearing_noise;
   tolerance.range_sigmas = impl_->config.clearing_range_sigmas;
   tolerance.height_sigmas = impl_->config.clearing_height_sigmas;
+  // Each cell is tested against the finished image alone, so tiles can be
+  // shared out in any order without changing the result.
+  std::vector<Tile*> tiles;
+  std::size_t cells = 0;
   impl_->tiles.for_each_tile([&](TileKey, Tile& tile) {
+    tiles.push_back(&tile);
+    for (const auto& leaves : tile.leaves) cells += leaves.size();
+  });
+  const auto clear_tile = [&](Tile& tile, ClearingStats& stats) {
     for (int level = 0; level <= kMaxLevel; ++level) {
       for (StoredCell& entry : tile.leaves[level]) {
         if (entry.stats.obstacle.empty()) continue;
@@ -1227,7 +1244,30 @@ ClearingStats Map::clear_free_space(const DepthImage& image, const SensorPose& p
         }
       }
     }
-  });
+  };
+  constexpr std::size_t kCellsPerWorker = 20'000;  // below this a thread costs more than it saves
+  const std::size_t workers = std::clamp<std::size_t>(
+      cells / kCellsPerWorker, 1, std::clamp(std::thread::hardware_concurrency(), 1U, 4U));
+  std::vector<ClearingStats> partial(workers);
+  std::atomic<std::size_t> next{0};
+  const auto work = [&](ClearingStats& result) {
+    ClearingStats local;
+    for (std::size_t i = next++; i < tiles.size(); i = next++) clear_tile(*tiles[i], local);
+    result = local;
+  };
+  {
+    std::vector<std::jthread> threads;
+    for (std::size_t i = 1; i < workers; ++i) threads.emplace_back(work, std::ref(partial[i]));
+    work(partial[0]);
+  }
+  for (const ClearingStats& part : partial) {
+    stats.examined += part.examined;
+    stats.cleared += part.cleared;
+    stats.armed += part.armed;
+    stats.occluded += part.occluded;
+    stats.no_evidence += part.no_evidence;
+    stats.spared_by_elevation += part.spared_by_elevation;
+  }
   return stats;
 }
 
@@ -1249,7 +1289,42 @@ MapSnapshot Map::snapshot() const {
   return snapshot;
 }
 
-void Map::snapshot_into(MapSnapshot& snapshot) const {
+void Map::snapshot_into(MapSnapshot& snapshot) const { collect_into(snapshot, 0); }
+
+void Map::summary_into(MapSnapshot& snapshot) const { collect_into(snapshot, std::nullopt); }
+
+void Map::recent_into(MapSnapshot& snapshot, std::size_t budget) const {
+  // Leaves per scan. A window holds few distinct scans, and neighbours in a
+  // cell array usually share one, so remembering the last hit avoids most
+  // lookups.
+  std::map<std::uint64_t, std::size_t, std::greater<>> scans;
+  std::size_t total = 0;
+  auto last = scans.end();
+  impl_->tiles.for_each_tile([&](TileKey, const Tile& tile) {
+    for (const auto& leaves : tile.leaves) {
+      total += leaves.size();
+      for (const StoredCell& entry : leaves) {
+        if (last == scans.end() || last->first != entry.stats.last_seen)
+          last = scans.try_emplace(entry.stats.last_seen, 0).first;
+        ++last->second;
+      }
+    }
+  });
+  std::uint64_t since = 0;
+  if (total > budget) {
+    since = scans.begin()->first;
+    std::size_t kept = 0;
+    for (const auto& [stamp, leaves] : scans) {
+      if (kept + leaves > budget) break;
+      kept += leaves;
+      since = stamp;
+    }
+  }
+  collect_into(snapshot, since);
+}
+
+void Map::collect_into(MapSnapshot& snapshot, std::optional<std::uint64_t> since) const {
+  const bool collect_leaves = since.has_value();
   // Keep the caller's leaf capacity; every other field starts fresh.
   auto leaves = std::move(snapshot.leaves);
   leaves.clear();
@@ -1261,12 +1336,13 @@ void Map::snapshot_into(MapSnapshot& snapshot) const {
   // scratch, so a steady-state map snapshots without large allocations.
   auto& order = impl_->snapshot_order;
   for (auto& bucket : order) bucket.clear();
-  {
-    std::array<std::size_t, kMaxLevel + 1> sizes{};
-    impl_->tiles.for_each_tile([&](TileKey, const Tile& tile) {
-      for (int level = 0; level <= kMaxLevel; ++level) sizes[level] += tile.leaves[level].size();
-    });
-    for (int level = 0; level <= kMaxLevel; ++level) reserve_geometric(order[level], sizes[level]);
+  impl_->tiles.for_each_tile([&](TileKey, const Tile& tile) {
+    for (int level = 0; level <= kMaxLevel; ++level)
+      snapshot.level_counts[level] += tile.leaves[level].size();
+  });
+  if (since == 0U) {
+    for (int level = 0; level <= kMaxLevel; ++level)
+      reserve_geometric(order[level], snapshot.level_counts[level]);
   }
   std::size_t index_bytes = impl_->tiles.allocated_index_bytes();
   impl_->tiles.for_each_tile([&](TileKey, const Tile& tile) {
@@ -1280,7 +1356,8 @@ void Map::snapshot_into(MapSnapshot& snapshot) const {
       snapshot.memory.logical_payload_bytes += tile.leaves[level].size() * sizeof(Leaf);
       snapshot.memory.retained_prior_payload_bytes += tile.priors[level].size() * sizeof(Leaf);
       for (const StoredCell& entry : tile.leaves[level]) {
-        order[level].emplace_back(planar_key(entry.id), &entry);
+        if (collect_leaves && entry.stats.last_seen >= *since)
+          order[level].emplace_back(planar_key(entry.id), &entry);
         snapshot.point_count += entry.stats.count;
         // Accumulated during the walk the snapshot already performs, rather
         // than in a second pass over the leaves afterwards.
@@ -1319,12 +1396,13 @@ void Map::snapshot_into(MapSnapshot& snapshot) const {
               [](const auto& left, const auto& right) { return left.first < right.first; });
     total += bucket.size();
   }
-  reserve_geometric(snapshot.leaves, total);
+  if (collect_leaves) reserve_geometric(snapshot.leaves, total);
   for (const auto& bucket : order) {
     for (const auto& [key, entry] : bucket) snapshot.leaves.push_back({entry->id, entry->stats});
   }
-  snapshot.leaves_ordered_by_id = true;
-  snapshot.active_leaf_count = snapshot.leaves.size();
+  snapshot.leaves_ordered_by_id = collect_leaves;
+  for (const std::size_t count : snapshot.level_counts) snapshot.active_leaf_count += count;
+  snapshot.leaves_collected = snapshot.leaves.size() == snapshot.active_leaf_count;
   snapshot.tile_count = impl_->tiles.size();
   for (const auto& bucket : order) {
     snapshot.memory.allocated_scratch_bytes +=
@@ -1374,6 +1452,10 @@ ClearingStats Uniform5Map::clear_free_space(const DepthImage& image, const Senso
 
 MapSnapshot Uniform5Map::snapshot() const { return map_.snapshot(); }
 void Uniform5Map::snapshot_into(MapSnapshot& out) const { map_.snapshot_into(out); }
+void Uniform5Map::summary_into(MapSnapshot& out) const { map_.summary_into(out); }
+void Uniform5Map::recent_into(MapSnapshot& out, std::size_t budget) const {
+  map_.recent_into(out, budget);
+}
 std::uint64_t Uniform5Map::point_count() const { return map_.point_count(); }
 
 Uniform40Map::Uniform40Map(MapConfig config) : map_(ResolutionPolicy::Uniform40, config) {}
@@ -1393,6 +1475,10 @@ ClearingStats Uniform40Map::clear_free_space(const DepthImage& image, const Sens
 
 MapSnapshot Uniform40Map::snapshot() const { return map_.snapshot(); }
 void Uniform40Map::snapshot_into(MapSnapshot& out) const { map_.snapshot_into(out); }
+void Uniform40Map::summary_into(MapSnapshot& out) const { map_.summary_into(out); }
+void Uniform40Map::recent_into(MapSnapshot& out, std::size_t budget) const {
+  map_.recent_into(out, budget);
+}
 std::uint64_t Uniform40Map::point_count() const { return map_.point_count(); }
 
 DistanceLodMap::DistanceLodMap(MapConfig config) : map_(ResolutionPolicy::DistanceLod, config) {}
@@ -1415,6 +1501,10 @@ ClearingStats DistanceLodMap::clear_free_space(const DepthImage& image, const Se
 
 MapSnapshot DistanceLodMap::snapshot() const { return map_.snapshot(); }
 void DistanceLodMap::snapshot_into(MapSnapshot& out) const { map_.snapshot_into(out); }
+void DistanceLodMap::summary_into(MapSnapshot& out) const { map_.summary_into(out); }
+void DistanceLodMap::recent_into(MapSnapshot& out, std::size_t budget) const {
+  map_.recent_into(out, budget);
+}
 std::uint64_t DistanceLodMap::point_count() const { return map_.point_count(); }
 
 }  // namespace veyra::map

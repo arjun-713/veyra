@@ -17,7 +17,16 @@ DEFAULT_PIPELINE = {
         "parameter_overrides": {"min_range": 0.0, "max_range": 100.0},
     },
     "terrain": {"enabled": True},
-    "temporal": {"enabled": False},
+    # Needs dataset poses and timestamps; without them the stage reports itself
+    # unavailable and the rest of the pipeline is unaffected. Classes that cannot
+    # move (unknown, ground surfaces, structures, vegetation, poles, signs) are
+    # not tracked: their visible extent slides with the sensor and reads as motion.
+    "temporal": {
+        "enabled": True,
+        "velocity_window_s": 1.0,
+        "cluster_resolution_m": 0.1,
+        "exclude_classes": [0, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+    },
 }
 PRESETS = {
     "LowResource": {
@@ -181,7 +190,7 @@ def validate_config(config, repo: Path, *, check_paths=True):
     governor_override = map_config.get("governor_override", "automatic")
     if governor_override not in ("automatic", "disabled", "conserve"):
         raise ValueError("unsupported governor override")
-    clear_free_space = map_config.get("clear_free_space", False)
+    clear_free_space = map_config.get("clear_free_space", True)
     if not isinstance(clear_free_space, bool):
         raise TypeError("map clear_free_space must be a boolean")
     pipeline = normalized_pipeline(config.get("pipeline"))

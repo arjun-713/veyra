@@ -315,6 +315,49 @@ void checkSnapshotIntoMatchesFreshSnapshotAndReusesStorage() {
   CHECK(reused.leaves_ordered_by_id);
   checkTopology(reused);
 
+  // A summary carries the same totals without the leaves, and never claims to
+  // have checked cells it did not read.
+  MapSnapshot summary;
+  map.summary_into(summary);
+  CHECK(!summary.leaves_collected && summary.leaves.empty());
+  CHECK(summary.active_leaf_count == fresh.active_leaf_count);
+  CHECK(summary.point_count == fresh.point_count);
+  CHECK(summary.logical_bytes == fresh.logical_bytes);
+  CHECK(summary.layers.ground_points == fresh.layers.ground_points);
+  CHECK(summary.layers.obstacle_points == fresh.layers.obstacle_points);
+  for (int level = 0; level < 4; ++level)
+    CHECK(summary.count_at_level(level) == fresh.count_at_level(level));
+  bool refused = false;
+  try {
+    (void)summary.has_no_parent_descendant_overlap();
+  } catch (const std::logic_error&) {
+    refused = true;
+  }
+  CHECK(refused);
+
+  // A budgeted collection is exactly the newest whole scans that fit, in the
+  // full snapshot's order; an oversized newest scan is still returned whole.
+  for (const std::size_t budget : {std::size_t{0}, std::size_t{40}, fresh.leaves.size()}) {
+    std::vector<std::uint64_t> stamps;
+    for (const auto& leaf : fresh.leaves) stamps.push_back(leaf.stats.last_seen);
+    std::sort(stamps.begin(), stamps.end(), std::greater<>());
+    std::uint64_t since = stamps.front();
+    for (std::size_t end = 0; end < stamps.size();) {
+      const std::uint64_t stamp = stamps[end];
+      while (end < stamps.size() && stamps[end] == stamp) ++end;
+      if (end > budget) break;
+      since = stamp;
+    }
+    MapSnapshot recent;
+    map.recent_into(recent, budget);
+    MapSnapshot expected;
+    for (const auto& leaf : fresh.leaves)
+      if (leaf.stats.last_seen >= since) expected.leaves.push_back(leaf);
+    CHECK(sameLeaves(recent, expected));
+    CHECK(recent.active_leaf_count == fresh.active_leaf_count);
+    CHECK(recent.leaves_collected == (budget >= fresh.leaves.size()));
+  }
+
   const auto* storage = reused.leaves.data();
   const std::size_t capacity = reused.leaves.capacity();
   map.snapshot_into(reused);
@@ -1000,7 +1043,7 @@ void checkNumericalPreservationProperty() {
 // ---------------------------------------------------------------------------
 void checkNearFieldGovernor() {
   DistanceLodMap map({.window_radius_m = 100.0});
-  std::mt19937 rng(0x9EA2F1E1Du);
+  std::mt19937 rng(0xEA2F1E1Du);
   std::uint64_t ts = 0;
   // Seed near-field (L0) and far-field (L1-L3) leaves.
   for (int i = 0; i < 40; ++i) {
