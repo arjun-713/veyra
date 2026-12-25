@@ -163,6 +163,7 @@ describe('telemetry display', () => {
    assert.equal(shown.neural,'ACTIVE');
    assert.equal(shown.execution,'cpu');
    const unknown=semanticDisplay('salsanext',null,'unavailable','model');
+   assert.match(semanticDisplay('waffleiron','ckpt_last.pth','mps','model',{requested:'waffleiron',actual:'model'}).source,/NEURAL WaffleIron/);
    assert.equal(unknown.execution,'Unavailable');
   });
 

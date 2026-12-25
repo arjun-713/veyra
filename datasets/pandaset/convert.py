@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +44,10 @@ from datasets.common.taxonomy import DATASET_TAXONOMY_VERSIONS, PANDASET_LABELS
 SENSORS = {"pandar64": (0,), "both": (0, 1)}
 # Estimated beam-origin height above the published pose (see module docstring).
 PANDAR64_ORIGIN_OFFSET_M = 1.55
+# Returns from the recording car's own body, labelled as car or reflection, all
+# lie within 2.0 m of the Pandar64 in sequences 011, 021 and 039; the nearest
+# other return is farther out.
+SELF_RETURN_RADIUS_M = 2.0
 
 
 def pose_matrix(pose: dict) -> np.ndarray:
@@ -150,12 +156,24 @@ def convert(
     if not sequences:
         raise SystemExit(f"no downloaded PandaSet sequences under {source}")
     frames = []
-    for sequence in sequences:
-        converted = convert_sequence(
-            source, output, sequence, SENSORS[sensors], origin_offset_m
-        )
-        print(f"{sequence}: {len(converted)} frames", flush=True)
-        frames.extend(converted)
+    # Sequences are independent, and decompressing the sweeps is CPU bound.
+    workers = max(1, min(len(sequences), 4, (os.cpu_count() or 2) - 1))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        pending = [
+            pool.submit(
+                convert_sequence,
+                source,
+                output,
+                sequence,
+                SENSORS[sensors],
+                origin_offset_m,
+            )
+            for sequence in sequences
+        ]
+        for sequence, future in zip(sequences, pending, strict=True):
+            converted = future.result()
+            print(f"{sequence}: {len(converted)} frames", flush=True)
+            frames.extend(converted)
     manifest = {
         "schema_version": 1,
         "dataset": "pandaset",
@@ -164,6 +182,7 @@ def convert(
             "coordinate_frame": "sensor",
             "intensity_semantics": "pandar_reflectivity_0_255",
             "sensors": sensors,
+            "self_return_radius_m": SELF_RETURN_RADIUS_M,
             "sensor_origin": {
                 "offset_above_published_pose_m": origin_offset_m,
                 "source": "estimated_from_beam_ring_sharpness",

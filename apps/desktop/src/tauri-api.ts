@@ -64,6 +64,7 @@ export function createTauriAPI():TauriDesktopAPI{
   configure:config=>invoke<Json>('runtime_configure',{config}),
   validateConfig:config=>invoke<Json>('runtime_validate_config',{config}),
   chooseDataset:async dataset=>{const root=await chooseDirectory();return root===null?null:invoke<Json>('choose_dataset',{dataset,root});},
+  inspectDataset:(dataset,root)=>invoke<Json>('choose_dataset',{dataset,root}),
   openDataset:(dataset,root,sequence)=>invoke<Json>('open_dataset',{dataset,root,sequence:sequence??null}),
   openConfig:()=>openJsonFile('Open Veyra configuration'),
   saveConfig:config=>saveJsonFile('Veyra configuration',config),

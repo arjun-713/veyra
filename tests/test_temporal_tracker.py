@@ -39,6 +39,61 @@ def scan(x: float, semantic_class: int = 1) -> tuple[np.ndarray, np.ndarray]:
     return points, labels
 
 
+class WindowedVelocityTests(unittest.TestCase):
+    """velocity_window_s: motion needs both edges of an object to move."""
+
+    def run_boxes(self, boxes, **options):
+        """Track one car per frame, given its (rear, front) x extent at 10 Hz."""
+        tracker = TemporalTracker(velocity_window_s=1.0, **options)
+        states = []
+        for index, (rear, front) in enumerate(boxes):
+            x, y = np.meshgrid(np.arange(rear, front, 0.2), np.arange(0, 1.8, 0.2))
+            points = np.column_stack(
+                [x.ravel(), y.ravel(), np.zeros(x.size), np.zeros(x.size)]
+            )
+            evidence = tracker.update(
+                points, np.ones(len(points), int), np.eye(4), timestamp=index * 0.1
+            )
+            states.append(str(evidence.state[0]))
+        return states, evidence
+
+    def test_motion_is_unknown_until_half_the_window_is_observed(self):
+        states, _ = self.run_boxes([(i * 1.0, i * 1.0 + 4.0) for i in range(12)])
+        self.assertEqual(set(states[:5]), {"unknown"})
+        self.assertEqual(states[-1], "moving")
+
+    def test_measured_speed_matches_the_true_speed(self):
+        _, evidence = self.run_boxes([(i * 1.0, i * 1.0 + 4.0) for i in range(12)])
+        np.testing.assert_allclose(evidence.velocity_xy[0], [10.0, 0.0], atol=1.0)
+
+    def test_parked_car_revealed_from_one_end_is_not_moving(self):
+        # The centroid slides at 1.5 m/s although the car never moves.
+        states, _ = self.run_boxes([(0.0, 1.0 + i * 0.3) for i in range(12)])
+        self.assertNotIn("moving", states)
+        self.assertEqual(states[-1], "static")
+
+    def test_parked_car_with_edge_jitter_is_static(self):
+        jitter = np.random.default_rng(7).uniform(-0.1, 0.1, (20, 2))
+        states, _ = self.run_boxes([(a, 4.0 + b) for a, b in jitter])
+        self.assertNotIn("moving", states)
+        self.assertEqual(states[-1], "static")
+
+    def test_coarser_clustering_keeps_the_verdict(self):
+        boxes = [(i * 1.0, i * 1.0 + 4.0) for i in range(12)]
+        states, _ = self.run_boxes(boxes, cluster_resolution_m=0.1)
+        self.assertEqual(states[-1], "moving")
+
+    def test_new_parameters_are_validated(self):
+        for options in (
+            {"velocity_window_s": -1.0},
+            {"velocity_window_s": float("nan")},
+            {"cluster_resolution_m": -0.1},
+            {"cluster_resolution_m": 50.0},
+        ):
+            with self.subTest(options), self.assertRaises(ValueError):
+                TemporalTracker(**options)
+
+
 class TemporalTrackerTests(unittest.TestCase):
     def test_radius_components_empty_input_returns_no_components(self):
         self.assertEqual(TemporalTracker._radius_components(np.empty((0, 2)), 0.5), [])

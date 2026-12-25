@@ -58,6 +58,7 @@ class ManifestDataset:
         frames = data.get("frames")
         if not isinstance(frames, list) or not frames:
             raise ValueError("manifest frames must be a non-empty list")
+        self._self_return_radius_m = self._parse_self_return_radius(point_schema)
         self.dataset_name = data["dataset"]
         self.taxonomy_version = taxonomy["version"]
         self._frames: dict[tuple[str, str], dict[str, object]] = {}
@@ -101,6 +102,24 @@ class ManifestDataset:
             )
             for sequence in sorted({seq for seq, _ in self._frames})
         }
+
+    @staticmethod
+    def _parse_self_return_radius(schema: Mapping[str, object]) -> float:
+        """Horizontal radius holding only returns from the carrying vehicle.
+
+        Optional, and 0 (keep everything) when absent: only the dataset's author
+        knows the platform's footprint. Left in, these returns move with the
+        sensor and stamp an obstacle trail along the driven path.
+        """
+        value = schema.get("self_return_radius_m", 0.0)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not np.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError("self_return_radius_m must be finite and non-negative")
+        return float(value)
 
     @staticmethod
     def _parse_mapping(mapping: Mapping[object, object]) -> dict[int, int]:
@@ -234,6 +253,8 @@ class ManifestDataset:
         keep = np.linalg.norm(points[:, :3], axis=1) >= min_range_m
         if max_range_m is not None:
             keep &= np.linalg.norm(points[:, :3], axis=1) <= max_range_m
+        if self._self_return_radius_m > 0:
+            keep &= np.hypot(points[:, 0], points[:, 1]) >= self._self_return_radius_m
         points, labels = points[keep], labels[keep]
         raw_labels = labels.astype(np.int32, copy=False)
         # Vectorized lookup; identical to a per-label dict.get(..., 0).

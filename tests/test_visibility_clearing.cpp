@@ -242,6 +242,51 @@ void test_current_ground_does_not_protect_a_departed_obstacle() {
         "current ground must not protect historical obstacle evidence");
 }
 
+// Large maps are swept by several threads; the result must equal testing every
+// cell on its own.
+void test_threaded_sweep_matches_cell_by_cell() {
+  veyra::map::Map map{veyra::map::ResolutionPolicy::Uniform5};
+  const veyra::map::SensorPose pose{0.0, 0.0, 1.8};
+  auto image = make_image();
+  for (int ix = -150; ix < 150; ++ix) {
+    for (int iy = -150; iy < 150; ++iy) {
+      const double x = (ix + 0.5) * 0.05 + (ix < 0 ? -4.0 : 4.0);
+      const double y = (iy + 0.5) * 0.05;
+      map.update_at_level(ret(x, y, 0.4, 0.4, 0), 0);
+      map.update_at_level(ret(x, y, 1.0, 1.0, 0), 0);
+    }
+  }
+  for (int azimuth = 0; azimuth < 1440; ++azimuth) {
+    for (int row = 0; row < 64; ++row) {
+      const double a = (azimuth + 0.5) * kPi / 720.0;
+      const double e = (-24.7 + row * 0.62) * kPi / 180.0;
+      const double range = (azimuth / 90) % 2 == 0 ? 30.0 : 6.0;
+      image.insert(range * std::cos(e) * std::cos(a), range * std::cos(e) * std::sin(a),
+                   1.8 + range * std::sin(e), pose);
+    }
+  }
+  const auto before = map.snapshot();
+  check(before.leaves.size() >= 80'000, "the map is large enough to use several threads");
+  const veyra::map::MapConfig config;
+  const veyra::map::ClearingTolerance tolerance{&config.clearing_noise, config.clearing_range_sigmas,
+                                                config.clearing_height_sigmas};
+  std::size_t contradicted = 0;
+  for (const auto& leaf : before.leaves) {
+    const double x = (static_cast<double>(leaf.id.ix) + 0.5) * 0.05;
+    const double y = (static_cast<double>(leaf.id.iy) + 0.5) * 0.05;
+    contradicted += veyra::map::test_cell_against_scan(leaf.stats, x, y, image, pose,
+                                                       config.clearing_margin_m, 0.025, tolerance) ==
+                    veyra::map::ClearingOutcome::Cleared;
+  }
+  const auto swept = map.clear_free_space(image, pose);
+  std::size_t armed = 0;
+  for (const auto& leaf : map.snapshot().leaves) armed += leaf.stats.consecutive_misses == 1;
+  check(contradicted > 1000 && contradicted < before.leaves.size(), "the scene clears some cells");
+  check(swept.examined == before.leaves.size(), "every obstacle cell is examined exactly once");
+  check(swept.armed == contradicted, "threads agree with the cell-by-cell test");
+  check(armed == contradicted, "each contradicted cell is armed exactly once");
+}
+
 // The margin exists so a surface does not clear itself through range noise.
 void test_margin_prevents_self_clearing() {
   veyra::map::SensorPose pose{0.0, 0.0, 0.0};
@@ -320,6 +365,7 @@ int run() {
   test_quantized_elevation_does_not_invent_a_crossing();
   test_neighboring_beam_cannot_clear_a_cell_it_misses();
   test_current_ground_does_not_protect_a_departed_obstacle();
+  test_threaded_sweep_matches_cell_by_cell();
   test_margin_prevents_self_clearing();
   test_clearing_drives_occupancy_and_traversability();
 
@@ -423,9 +469,9 @@ int run() {
 
   CHECK(session.result().clearing.has_value());
   CHECK(session.result().clearing->cleared == 0);
-  const CellView ped_before = find_cell(session.result().snapshot, kPedX, kPedY);
-  const CellView parked_before = find_cell(session.result().snapshot, kParkedX, kParkedY);
-  const CellView wall_before = find_cell(session.result().snapshot, kWallX, kWallY);
+  const CellView ped_before = find_cell(session.result_with_leaves().snapshot, kPedX, kPedY);
+  const CellView parked_before = find_cell(session.result_with_leaves().snapshot, kParkedX, kParkedY);
+  const CellView wall_before = find_cell(session.result_with_leaves().snapshot, kWallX, kWallY);
   CHECK(ped_before.found);
   CHECK(parked_before.found);
   CHECK(wall_before.found);
@@ -443,7 +489,7 @@ int run() {
   CHECK(session.result().clearing->examined > 0);
   CHECK(session.result().clearing->cleared == 0);
   CHECK(session.result().clearing->armed > 0);
-  const CellView ped_armed = find_cell(session.result().snapshot, kPedX, kPedY);
+  const CellView ped_armed = find_cell(session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(ped_armed.found);
   CHECK(ped_armed.logodds == ped_before.logodds);
   CHECK(ped_armed.free_obs == ped_before.free_obs);
@@ -457,7 +503,7 @@ int run() {
   CHECK(session.result().clearing.has_value());
   CHECK(session.result().clearing->cleared == 0);
   CHECK(session.result().clearing->armed > 0);
-  const CellView ped_armed2 = find_cell(session.result().snapshot, kPedX, kPedY);
+  const CellView ped_armed2 = find_cell(session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(ped_armed2.found);
   CHECK(ped_armed2.logodds == ped_before.logodds);
   CHECK(ped_armed2.free_obs == ped_before.free_obs);
@@ -471,9 +517,9 @@ int run() {
   CHECK(session.result().clearing.has_value());
   CHECK(session.result().clearing->examined > 0);
   CHECK(session.result().clearing->cleared > 0);
-  const CellView ped_after = find_cell(session.result().snapshot, kPedX, kPedY);
-  const CellView parked_after = find_cell(session.result().snapshot, kParkedX, kParkedY);
-  const CellView wall_after = find_cell(session.result().snapshot, kWallX, kWallY);
+  const CellView ped_after = find_cell(session.result_with_leaves().snapshot, kPedX, kPedY);
+  const CellView parked_after = find_cell(session.result_with_leaves().snapshot, kParkedX, kParkedY);
+  const CellView wall_after = find_cell(session.result_with_leaves().snapshot, kWallX, kWallY);
   CHECK(ped_after.found);
   CHECK(parked_after.found);
   CHECK(wall_after.found);
@@ -499,12 +545,12 @@ int run() {
   feed_points(idle, frame0);
   idle.ingest("E");
   CHECK(!idle.result().clearing.has_value());
-  const CellView ped_idle_before = find_cell(idle.result().snapshot, kPedX, kPedY);
+  const CellView ped_idle_before = find_cell(idle.result_with_leaves().snapshot, kPedX, kPedY);
   idle.ingest(frame_marker(2000, 1, frame1.size()));
   feed_points(idle, frame1);
   idle.ingest("E");
   CHECK(!idle.result().clearing.has_value());
-  const CellView ped_idle_after = find_cell(idle.result().snapshot, kPedX, kPedY);
+  const CellView ped_idle_after = find_cell(idle.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(ped_idle_after.found);
   CHECK(ped_idle_after.logodds == ped_idle_before.logodds);
   CHECK(ped_idle_after.free_obs == ped_idle_before.free_obs);

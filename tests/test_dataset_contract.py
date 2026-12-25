@@ -17,11 +17,13 @@ from datasets.common.taxonomy import PANDASET_LABELS, RELLIS_LABELS, map_dataset
 from datasets.generic import ManifestDataset as PandaSetManifestDataset
 from datasets.generic.adapter import ManifestDataset
 from datasets.pandaset.convert import (
+    SELF_RETURN_RADIUS_M,
     beam_origin_pose,
     convert,
     pose_matrix,
     world_to_sensor,
 )
+from runtime.datasets import inspect_dataset
 from scripts.validate_dataset_capabilities import build_report
 
 # Generic adapter
@@ -78,6 +80,50 @@ class GenericManifestAdapterTests(unittest.TestCase):
         if labels is not None:
             item["labels"] = {"path": labels, "format": label_format}
         return item
+
+    def set_self_return_radius(self, value):
+        path = self.root / "manifest.json"
+        data = json.loads(path.read_text())
+        data["point_schema"]["self_return_radius_m"] = value
+        path.write_text(json.dumps(data))
+
+    def test_declared_self_returns_are_dropped_with_their_labels(self):
+        _manifest(self.root, [self.frame()])
+        self.assertEqual(
+            len(ManifestDataset(self.root).load_frame("s", "000001").points), 3
+        )
+        self.set_self_return_radius(1.5)
+        frame = ManifestDataset(self.root).load_frame("s", "000001")
+        np.testing.assert_allclose(frame.points[:, :2], [[100, 0], [0, 2]])
+        self.assertEqual(frame.raw_semantic_class.tolist(), [20, 99])
+
+    def test_self_return_radius_must_be_a_finite_distance(self):
+        _manifest(self.root, [self.frame()])
+        for value in (-1, True, "2", float("nan")):
+            self.set_self_return_radius(value)
+            with self.subTest(value), self.assertRaises(ValueError):
+                ManifestDataset(self.root)
+
+    def test_format_is_detected_in_the_folder_or_its_only_dataset_child(self):
+        _manifest(self.root, [self.frame()])
+        for requested in (None, "auto"):
+            found = inspect_dataset(self.root, requested)
+            self.assertEqual(found["dataset"], "generic")
+            self.assertEqual(found["root"], str(self.root.resolve()))
+        with tempfile.TemporaryDirectory() as parent:
+            for name in ("one", "two"):
+                child = Path(parent, name)
+                child.mkdir()
+                (child / "manifest.json").write_bytes(
+                    (self.root / "manifest.json").read_bytes()
+                )
+                found = inspect_dataset(parent, "auto")
+                if name == "one":
+                    self.assertEqual(found["dataset"], "generic")
+                    self.assertEqual(found["root"], str(child.resolve()))
+            # Two candidates are ambiguous, so the user chooses.
+            self.assertIsNone(found["dataset"])
+            self.assertEqual(found["status"], "partial")
 
     def test_requires_schema_taxonomy_and_point_convention(self):
         _manifest(self.root, [self.frame()])
@@ -400,6 +446,9 @@ class PandaSetConvertTests(unittest.TestCase):
             self.assertEqual(
                 data["point_schema"]["sensor_origin"]["offset_above_published_pose_m"],
                 1.5,
+            )
+            self.assertEqual(
+                data["point_schema"]["self_return_radius_m"], SELF_RETURN_RADIUS_M
             )
 
             frame = PandaSetManifestDataset(output).load_frame("007", "00")

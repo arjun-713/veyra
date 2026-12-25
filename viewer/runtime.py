@@ -156,7 +156,9 @@ class PersistentMapEngine:
             if self.governor_config is not None:
                 command.extend(("--governor-config", str(self.governor_config)))
             if self.clear_free_space:
-                command.append("--clear-free-space")
+                # Every dataset adapter supplies the LiDAR's own pose, so the
+                # beams start at the pose, not a sensor height above it.
+                command.extend(("--clear-free-space", "--sensor-height", "0"))
             self._process = subprocess.Popen(
                 command,
                 stdin=subprocess.PIPE,

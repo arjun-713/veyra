@@ -1,0 +1,19 @@
+{
+  "name": "ScaLR+ WaffleIron WI-48-768, PandaSet Pandar64",
+  "publisher": "valeo.ai",
+  "release": "v0.2.0",
+  "url": "https://github.com/valeoai/ScaLR/releases/download/v0.2.0/WI_768-ScaLR_plus-finetuning-panda64-100p.tar.gz",
+  "sha256": "c139ef3d99375bf86e34c12cfcc4f676ce2bff95b3d6fd098e9d0c2432e28786",
+  "size_bytes": 220801569,
+  "member_limit_bytes": 268435456,
+  "model": "scalr-plus-panda64/ckpt_last.pth",
+  "files": {
+    "scalr-plus-panda64/ckpt_last.pth": "10dc1fb12290d5c7afd1e40f10fbfa27faa3eb50c28661354692e73c0c2d4480"
+  },
+  "members": {
+    "scalr-plus-panda64/ckpt_last.pth": "logs/finetuning/WI_768-ScaLR_plus/panda64/100p/ckpt_last.pth"
+  },
+  "license": "Apache-2.0, https://github.com/valeoai/ScaLR/blob/scalr_plus/LICENSE",
+  "published_accuracy": "50.7% mIoU on the authors' PandaSet Pandar64 validation scenes",
+  "training_note": "Trained on the labelled PandaSet scenes north of latitude 37.6, including 011, 021 and 039. Scenes 090 and 097 are held out."
+}

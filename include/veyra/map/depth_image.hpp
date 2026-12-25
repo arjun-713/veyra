@@ -71,9 +71,25 @@ class DepthImage {
   [[nodiscard]] double elevation_of_row(std::size_t row) const noexcept;
   // Row holding `elevation_rad`, clamped into the raster.
   [[nodiscard]] std::size_t row_of(double elevation_rad) const noexcept;
-  // Actual elevation of the nearest measured return, not the raster centre.
-  [[nodiscard]] double measured_elevation_at(double azimuth_rad, double elevation_rad) const;
-  [[nodiscard]] double measured_azimuth_at(double azimuth_rad, double elevation_rad) const;
+  // Direction of a bin's nearest measured return, not of the raster centre.
+  // Kept as the ratios the visibility test needs, which the return's own
+  // coordinates give without trigonometry.
+  struct Direction {
+    double cos_azimuth = 1.0;
+    double sin_azimuth = 0.0;
+    double cos_elevation = 1.0;
+    double tan_elevation = 0.0;
+  };
+  // Column holding `azimuth_rad`, wrapped into the raster.
+  [[nodiscard]] std::size_t column_of(double azimuth_rad) const noexcept;
+  // Nearest range in one bin, negative when nothing was measured there.
+  [[nodiscard]] float range_in(std::size_t row, std::size_t column) const noexcept {
+    return nearest_range_[row * azimuth_bins_ + column];
+  }
+  [[nodiscard]] const Direction& direction_in(std::size_t row,
+                                              std::size_t column) const noexcept {
+    return direction_[row * azimuth_bins_ + column];
+  }
   [[nodiscard]] std::optional<std::uint64_t> scan_timestamp() const noexcept {
     return scan_timestamp_;
   }
@@ -102,8 +118,7 @@ class DepthImage {
   // Negative means empty. float is ample: this is a range in metres used for a
   // comparison with a centimetre-scale margin, never accumulated.
   std::vector<float> nearest_range_;
-  std::vector<float> measured_elevation_;
-  std::vector<float> measured_azimuth_;
+  std::vector<Direction> direction_;
   std::optional<std::uint64_t> scan_timestamp_;
 };
 

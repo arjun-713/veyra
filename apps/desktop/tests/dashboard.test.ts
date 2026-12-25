@@ -52,7 +52,7 @@ describe('dashboard', () => {
   });
   dashboard_test('new desktop sessions request ground and terrain evidence by default',()=>{
    const config=defaultSessionConfig();
-   assert.deepEqual(config.pipeline,{semantic:{mode:'ground_truth'},ground:{enabled:true,parameter_overrides:{min_range:0,max_range:100}},terrain:{enabled:true},temporal:{enabled:false}});
+   assert.deepEqual(config.pipeline,{semantic:{mode:'ground_truth'},ground:{enabled:true,parameter_overrides:{min_range:0,max_range:100}},terrain:{enabled:true},temporal:{enabled:true}});
   });
   dashboard_test('supported runtime datasets and snapshot layer availability stay aligned',()=>{
    assert.deepEqual(datasetFormats.map(item=>item[0]),['generic','semanticposs','semantickitti','rellis3d']);
@@ -151,6 +151,7 @@ describe('dashboard', () => {
     const byKey=Object.fromEntries(rows.map(r=>[r.key,r.value]));
     assert.equal(byKey.resolution,'5 cm');assert.equal(byKey.lod,'L0');assert.equal(byKey.count,'42');
     assert.equal(byKey.class,'Road');assert.equal(byKey.trav,'Non-drivable');assert.equal(byKey.motion,MOTION_FEATURE_ENABLED?'MOVING':undefined);
+    assert.equal(inspectorRows({motion:0} as any).find(r=>r.key==='motion')?.value,'NO MOTION SEEN');
     const empty=Object.fromEntries(inspectorRows({}).map(r=>[r.key,r.value]));
     assert.ok(Object.values(empty).every(v=>v==='Unavailable'||v==='Unknown'));
     assert.equal(empty.trav,'Unavailable');

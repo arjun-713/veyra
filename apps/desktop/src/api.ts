@@ -10,6 +10,8 @@ export interface DesktopAPI {
  configure(config:Json):Promise<Json>;
  validateConfig(config:Json):Promise<Json>;
  chooseDataset(dataset:string):Promise<Json|null>;
+ /** Inspect an already chosen directory again, e.g. as another format. */
+ inspectDataset?(dataset:string,root:string):Promise<Json>;
  openDataset?(dataset:string,root:string,sequence?:string):Promise<Json>;
  openConfig():Promise<Json|null>;
  saveConfig(config:Json):Promise<boolean>;

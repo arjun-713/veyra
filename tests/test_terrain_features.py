@@ -18,6 +18,7 @@ from perception.ground.quality import (
     ground_quality_report,
 )
 from perception.terrain.features import TerrainAnalyzer, TerrainEvidence
+from perception.terrain.obstacles import mark_obstacles
 
 # Terrain features
 
@@ -432,6 +433,54 @@ class TerrainAnalyzerTests(unittest.TestCase):
 
 
 # Patchworkpp ground
+
+
+class ObstacleDrivabilityTests(unittest.TestCase):
+    """mark_obstacles: what the vehicle would strike is non-drivable."""
+
+    def mark(self, height, ground=None, **options):
+        height = np.asarray(height, dtype=np.float32)
+        count = len(height)
+        evidence = TerrainAnalyzer().analyze(
+            np.column_stack([np.arange(count) * 50.0, np.zeros((count, 2))]),
+            SyntheticGroundEvidence(np.zeros(count, bool), np.zeros(count)),
+        )
+        return mark_obstacles(
+            evidence,
+            np.zeros(count, bool) if ground is None else np.asarray(ground),
+            height,
+            max_step=0.15,
+            **options,
+        )
+
+    def test_only_struck_returns_change_verdict(self):
+        # within the step, obstacle, drop, overhead, no ground model
+        result = self.mark([0.1, 1.0, -0.6, 3.0, np.nan])
+        self.assertEqual(
+            result.drivable.tolist(),
+            ["unknown", "non_drivable", "non_drivable", "unknown", "unknown"],
+        )
+        self.assertEqual(float(result.confidence[1]), 1.0)
+
+    def test_ground_and_moving_returns_keep_their_verdict(self):
+        result = self.mark(
+            [1.0, 1.0, 1.0],
+            ground=[True, False, False],
+            moving=np.array([False, True, False]),
+        )
+        self.assertEqual(
+            result.drivable.tolist(), ["unknown", "unknown", "non_drivable"]
+        )
+
+    def test_confidence_ramps_from_half_at_the_step_limit(self):
+        result = self.mark([0.1501, 0.225, 0.3])
+        np.testing.assert_allclose(result.confidence, [0.5, 0.75, 1.0], atol=1e-2)
+
+    def test_misaligned_or_invalid_inputs_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.mark([1.0, 1.0], moving=np.array([True]))
+        with self.assertRaises(ValueError):
+            self.mark([1.0], clearance_m=0.1)
 
 
 class GroundEvidenceTests(unittest.TestCase):

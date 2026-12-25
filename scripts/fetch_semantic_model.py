@@ -1,11 +1,15 @@
-"""Fetch the pinned, checksum-verified public SalsaNext asset into ignored data.
+"""Fetch a pinned, checksum-verified public model into ignored data.
 
-Run from repository root: python -m scripts.fetch_semantic_model
-No archive code is executed and only manifest-listed files are extracted.
+Run from repository root: python -m scripts.fetch_semantic_model [manifest]
+[destination]. The default manifest is SalsaNext; configs/waffleiron-model.json is
+the PandaSet network. Use ~/.cache/veyra/models as the destination for the
+packaged app. No archive code is executed and only manifest-listed files are extracted.
 """
 
 import hashlib
 import json
+import sys
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -39,16 +43,25 @@ def fetch(destination: Path, manifest_path: Path) -> Path:
             or hashlib.sha256(archive.read_bytes()).hexdigest() != manifest["sha256"]
         ):
             raise ValueError("model archive checksum/size mismatch")
-        with zipfile.ZipFile(archive) as source:
+        # ``members`` names the archive entry of a file installed elsewhere.
+        members = manifest.get("members", {})
+        limit = manifest.get("member_limit_bytes", 64 * 1024 * 1024)
+        is_tar = tarfile.is_tarfile(archive)
+        with tarfile.open(archive) if is_tar else zipfile.ZipFile(archive) as source:
             verified = {}
             for name, digest in files.items():
                 target = destination / name
                 if not target.resolve().is_relative_to(destination.resolve()):
                     raise ValueError("unsafe model member path")
-                info = source.getinfo(name)
-                if info.file_size > 64 * 1024 * 1024:
+                member = members.get(name, name)
+                info = source.getmember(member) if is_tar else source.getinfo(member)
+                if (info.size if is_tar else info.file_size) > limit:
                     raise ValueError("model member exceeds size limit")
-                content = source.read(name)
+                stream = source.extractfile(info) if is_tar else source.open(info)
+                if stream is None:
+                    raise ValueError(f"model member is not a file: {name}")
+                with stream:
+                    content = stream.read()
                 if hashlib.sha256(content).hexdigest() != digest:
                     raise ValueError(f"model member checksum mismatch: {name}")
                 verified[target] = content
@@ -60,4 +73,11 @@ def fetch(destination: Path, manifest_path: Path) -> Path:
 
 if __name__ == "__main__":
     repo = Path(__file__).resolve().parents[1]
-    print(fetch(repo / "data/cache/models", repo / "configs/salsanext-model.json"))
+    manifest = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    destination = Path(sys.argv[2]).expanduser() if len(sys.argv) > 2 else None
+    print(
+        fetch(
+            destination or repo / "data/cache/models",
+            manifest or repo / "configs/salsanext-model.json",
+        )
+    )

@@ -23,4 +23,10 @@ ground:
 terrain:
   enabled: true
 temporal:
+  # Disabled here because benchmarks and acceptance runs use this file. The
+  # product runtime enables it with these settings (runtime/config.py).
   enabled: false
+  velocity_window_s: 1.0
+  cluster_resolution_m: 0.1
+  # Unknown, ground surfaces, structures, vegetation, poles and signs.
+  exclude_classes: [0, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]

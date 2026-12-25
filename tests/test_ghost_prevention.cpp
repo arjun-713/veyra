@@ -240,17 +240,17 @@ int run() {
   CHECK(session.result().clearing.has_value());
   CHECK(session.result().clearing->cleared == 0);
   CHECK(session.result().clearing->armed == 0);
-  const std::uint64_t mover_before = occupied_mass(session.result().snapshot, kPedX, kPedY);
-  const std::uint64_t parked_before = occupied_mass(session.result().snapshot, kParkedX, kParkedY);
+  const std::uint64_t mover_before = occupied_mass(session.result_with_leaves().snapshot, kPedX, kPedY);
+  const std::uint64_t parked_before = occupied_mass(session.result_with_leaves().snapshot, kParkedX, kParkedY);
   const std::uint64_t occluded_before =
-      occupied_mass(session.result().snapshot, kOccludedX, kOccludedY);
+      occupied_mass(session.result_with_leaves().snapshot, kOccludedX, kOccludedY);
   CHECK(mover_before == 1U);
   CHECK(parked_before == 1U);
   CHECK(occluded_before == 1U);
-  const CellView ped_before = find_cell(session.result().snapshot, kPedX, kPedY);
-  const CellView parked_before_view = find_cell(session.result().snapshot, kParkedX, kParkedY);
+  const CellView ped_before = find_cell(session.result_with_leaves().snapshot, kPedX, kPedY);
+  const CellView parked_before_view = find_cell(session.result_with_leaves().snapshot, kParkedX, kParkedY);
   const CellView occluded_before_view =
-      find_cell(session.result().snapshot, kOccludedX, kOccludedY);
+      find_cell(session.result_with_leaves().snapshot, kOccludedX, kOccludedY);
   CHECK(ped_before.found);
   // Engine ingestion pins identical hits at exactly one kHit (count-weighted
   // averaging in CellStats::merge), so 9 stack points still read 847.
@@ -269,7 +269,7 @@ int run() {
               see_through);
     CHECK(session.result().clearing.has_value());
     CHECK(session.result().clearing->examined > 0);
-    const CellView ped = find_cell(session.result().snapshot, kPedX, kPedY);
+    const CellView ped = find_cell(session.result_with_leaves().snapshot, kPedX, kPedY);
     CHECK(ped.found);
     if (f <= kArm) {
       // Flicker frames: armed, nothing else moves.
@@ -290,17 +290,17 @@ int run() {
     }
     if (f == 2) {
       CHECK(ped.logodds >= veyra::map::logodds::kOccupiedThreshold);
-      mover_k2 = occupied_mass(session.result().snapshot, kPedX, kPedY);
+      mover_k2 = occupied_mass(session.result_with_leaves().snapshot, kPedX, kPedY);
     }
     if (f == 3) {
       CHECK(ped.logodds < veyra::map::logodds::kOccupiedThreshold);
       CHECK(ped.logodds > veyra::map::logodds::kFreeThreshold);
-      mover_k3 = occupied_mass(session.result().snapshot, kPedX, kPedY);
+      mover_k3 = occupied_mass(session.result_with_leaves().snapshot, kPedX, kPedY);
     }
     if (f == 6) {
       CHECK(ped.logodds <= veyra::map::logodds::kFreeThreshold);
-      mover_k6 = occupied_mass(session.result().snapshot, kPedX, kPedY);
-      free_k6 = free_mass(session.result().snapshot, kPedX, kPedY);
+      mover_k6 = occupied_mass(session.result_with_leaves().snapshot, kPedX, kPedY);
+      free_k6 = free_mass(session.result_with_leaves().snapshot, kPedX, kPedY);
     }
   }
   CHECK(applied == 4);
@@ -320,15 +320,15 @@ int run() {
   CHECK(free_k6_ratio == 1.0);
 
   // Scenario B (parked, no contradiction): retention == 1.0 exactly, untouched.
-  const CellView parked_after = find_cell(session.result().snapshot, kParkedX, kParkedY);
-  CHECK(occupied_mass(session.result().snapshot, kParkedX, kParkedY) == parked_before);
+  const CellView parked_after = find_cell(session.result_with_leaves().snapshot, kParkedX, kParkedY);
+  CHECK(occupied_mass(session.result_with_leaves().snapshot, kParkedX, kParkedY) == parked_before);
   CHECK(parked_after.logodds == parked_before_view.logodds);
   CHECK(parked_after.free_obs == parked_before_view.free_obs);
   CHECK(parked_after.count == parked_before_view.count);
   CHECK(parked_after.streak == 0);
   // Scenario C (occluded behind the wall): not falsely cleared.
-  const CellView occluded_after = find_cell(session.result().snapshot, kOccludedX, kOccludedY);
-  CHECK(occupied_mass(session.result().snapshot, kOccludedX, kOccludedY) == occluded_before);
+  const CellView occluded_after = find_cell(session.result_with_leaves().snapshot, kOccludedX, kOccludedY);
+  CHECK(occupied_mass(session.result_with_leaves().snapshot, kOccludedX, kOccludedY) == occluded_before);
   CHECK(occluded_after.logodds == occluded_before_view.logodds);
   CHECK(occluded_after.free_obs == occluded_before_view.free_obs);
   CHECK(occluded_after.streak == 0);
@@ -343,7 +343,7 @@ int run() {
                                        point_record(kPedX, kPedY, 1.1)};
   for (int i = 0; i < 5; ++i) thin_frame0.push_back(point_record(kWallX, kWallY, 1.0));
   run_frame(thin_session, 1000, 0, thin_frame0);
-  const CellView thin_before = find_cell(thin_session.result().snapshot, kPedX, kPedY);
+  const CellView thin_before = find_cell(thin_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(thin_before.found);
   CHECK(thin_before.logodds == veyra::map::logodds::kHit);  // exactly one hit
   CHECK(thin_before.streak == 0);
@@ -359,7 +359,7 @@ int run() {
   for (int f = 1; f <= 6; ++f) {
     run_frame(thin_session, 1000 + static_cast<std::uint64_t>(f) * 1000,
               static_cast<std::uint64_t>(f), see_through);
-    const CellView thin = find_cell(thin_session.result().snapshot, kPedX, kPedY);
+    const CellView thin = find_cell(thin_session.result_with_leaves().snapshot, kPedX, kPedY);
     CHECK(thin.found);
     CHECK(thin.logodds == kThinExpect[f]);
     if (f <= kArm) {
@@ -372,10 +372,10 @@ int run() {
       CHECK(thin.free_obs == static_cast<std::uint32_t>(f - kArm));
     }
   }
-  const CellView thin_end = find_cell(thin_session.result().snapshot, kPedX, kPedY);
+  const CellView thin_end = find_cell(thin_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(thin_end.logodds <= veyra::map::logodds::kFreeThreshold);  // arm+4 Free
-  CHECK(free_mass(thin_session.result().snapshot, kPedX, kPedY) == 1U);
-  CHECK(occupied_mass(thin_session.result().snapshot, kPedX, kPedY) == 0U);
+  CHECK(free_mass(thin_session.result_with_leaves().snapshot, kPedX, kPedY) == 1U);
+  CHECK(occupied_mass(thin_session.result_with_leaves().snapshot, kPedX, kPedY) == 0U);
 
   // ---- Scenario E: 2 applied misses, then reacquire. ----
   PersistentEngineSession reacquire_session(options);
@@ -384,13 +384,13 @@ int run() {
     reacquire_frame0.push_back(point_record(kPedX, kPedY, z));
   for (int i = 0; i < 5; ++i) reacquire_frame0.push_back(point_record(kWallX, kWallY, 1.0));
   run_frame(reacquire_session, 1000, 0, reacquire_frame0);
-  const CellView re_before = find_cell(reacquire_session.result().snapshot, kPedX, kPedY);
+  const CellView re_before = find_cell(reacquire_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(re_before.logodds == veyra::map::logodds::kHit);
   for (int f = 1; f <= 4; ++f) {
     run_frame(reacquire_session, 1000 + static_cast<std::uint64_t>(f) * 1000,
               static_cast<std::uint64_t>(f), see_through);
   }
-  const CellView re_missed = find_cell(reacquire_session.result().snapshot, kPedX, kPedY);
+  const CellView re_missed = find_cell(reacquire_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(re_missed.found);
   CHECK(re_missed.streak == 2);
   CHECK(re_missed.free_obs == 2);
@@ -406,7 +406,7 @@ int run() {
   constexpr std::int16_t kReacquired =
       veyra::map::logodds::kHit + 2 * veyra::map::logodds::kMiss + veyra::map::logodds::kHit;
   run_frame(reacquire_session, 6000, 5, reacquire_frame0);
-  const CellView re_back = find_cell(reacquire_session.result().snapshot, kPedX, kPedY);
+  const CellView re_back = find_cell(reacquire_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(re_back.found);
   CHECK(re_back.streak == 0);
   CHECK(re_back.logodds == kReacquired);
@@ -415,7 +415,7 @@ int run() {
   CHECK(re_back.count == re_missed.count + 9);
   // One follow-up contradiction re-arms without decrementing.
   run_frame(reacquire_session, 7000, 6, see_through);
-  const CellView re_flicker = find_cell(reacquire_session.result().snapshot, kPedX, kPedY);
+  const CellView re_flicker = find_cell(reacquire_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(re_flicker.found);
   CHECK(re_flicker.streak == 1);
   CHECK(re_flicker.logodds == kReacquired);
@@ -428,7 +428,7 @@ int run() {
   run_frame(ground_session, 1000, 0, reacquire_frame0);
   run_frame(ground_session, 2000, 1, see_through);
   run_frame(ground_session, 3000, 2, see_through);
-  const CellView g_armed = find_cell(ground_session.result().snapshot, kPedX, kPedY);
+  const CellView g_armed = find_cell(ground_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(g_armed.streak == 2);
   CHECK(g_armed.logodds == veyra::map::logodds::kHit);
   // Frame 3 carries one ground return at the ghost plus the wall sweep: the
@@ -437,7 +437,7 @@ int run() {
   std::vector<std::string> ground_frame{ground_point_record(kPedX, kPedY, 0.0)};
   ground_frame.insert(ground_frame.end(), see_through.begin(), see_through.end());
   run_frame(ground_session, 4000, 3, ground_frame);
-  const CellView g_ground = find_cell(ground_session.result().snapshot, kPedX, kPedY);
+  const CellView g_ground = find_cell(ground_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(g_ground.found);
   CHECK(g_ground.streak == 2);  // ground-only evidence did not reset
   CHECK(g_ground.logodds ==
@@ -450,11 +450,11 @@ int run() {
     run_frame(ground_session, 1000 + static_cast<std::uint64_t>(f) * 1000,
               static_cast<std::uint64_t>(f), see_through);
   }
-  const CellView g_end = find_cell(ground_session.result().snapshot, kPedX, kPedY);
+  const CellView g_end = find_cell(ground_session.result_with_leaves().snapshot, kPedX, kPedY);
   CHECK(g_end.found);
   CHECK(g_end.logodds <= veyra::map::logodds::kFreeThreshold);
   CHECK(g_end.free_obs == 4);
-  CHECK(free_mass(ground_session.result().snapshot, kPedX, kPedY) == 1U);
+  CHECK(free_mass(ground_session.result_with_leaves().snapshot, kPedX, kPedY) == 1U);
 
   // ---- Scenario G: streak merge/split rules through the public Map API. ----
   CHECK([] {

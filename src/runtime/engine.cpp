@@ -422,6 +422,16 @@ class MapPolicyAdapter {
     std::visit([&out](const auto& map) { map.snapshot_into(out); }, map_);
   }
 
+  void summary_into(veyra::map::MapSnapshot& out) const {
+    std::visit([&out](const auto& map) { map.summary_into(out); }, map_);
+  }
+
+  void recent_into(veyra::map::MapSnapshot& out, std::size_t budget) const {
+    std::visit([&out, budget](const auto& map) { map.recent_into(out, budget); }, map_);
+  }
+
+  [[nodiscard]] bool has_governor() const noexcept { return governor_.has_value(); }
+
   // O(n) conservation bookkeeping without the snapshot's leaf sort.
   [[nodiscard]] std::uint64_t point_count() const {
     return std::visit([](const auto& map) { return map.point_count(); }, map_);
@@ -1523,7 +1533,10 @@ std::string render(const Result& result) {
   out << "},\"nonspatial_prior_point_count\":" << snapshot.nonspatial_prior_point_count
       << ",\"split_count\":" << snapshot.split_count << ",\"merge_count\":" << snapshot.merge_count
       << ",\"invariant_no_parent_descendant_overlap\":"
-      << (snapshot.has_no_parent_descendant_overlap() ? "true" : "false")
+      // Null, never a guess: a per-frame report does not read the leaves.
+      << (!snapshot.leaves_collected                    ? "null"
+          : snapshot.has_no_parent_descendant_overlap() ? "true"
+                                                        : "false")
       // Layer telemetry. `unmodelled_returns` is the field that makes a
       // producer which stopped supplying height_above_ground visible instead
       // of silently degrading the map into one undifferentiated obstacle blob.
@@ -1562,6 +1575,7 @@ std::string render(const Result& result) {
           << ",\"ground_mean_z\":" << leaf.stats.ground.mean_z
           << ",\"ground_stddev_m\":" << leaf.stats.ground.stddev_z()
           << ",\"ground_last_seen\":" << leaf.stats.ground.last_seen
+          << ",\"obstacle_last_seen\":" << leaf.stats.obstacle.last_seen
           << ",\"ground_gradient_x\":" << leaf.stats.ground_gradient_x()
           << ",\"ground_gradient_y\":" << leaf.stats.ground_gradient_y()
           << ",\"ground_gradient_count\":" << leaf.stats.ground_gradient_count
@@ -1856,7 +1870,28 @@ class PersistentEngineSession {
     }
   }
 
+  // Totals of the last frame; snapshot.leaves may be uncollected.
   [[nodiscard]] const Result& result() const noexcept { return result_; }
+  // The same result with this map state's leaves. The map changes only inside
+  // a frame, so collecting between frames reads exactly the reported state.
+  [[nodiscard]] const Result& result_with_leaves() {
+    if (open_) throw std::invalid_argument("cannot read cells of an open frame");
+    if (!result_.snapshot.leaves_collected) {
+      // Ordering scratch grows here; the frame's own accounting stays as
+      // measured, and the next frame reports the retained scratch.
+      const auto memory = result_.snapshot.memory;
+      map_->snapshot_into(result_.snapshot);
+      result_.snapshot.memory = memory;
+    }
+    return result_;
+  }
+  // Leaves for a view of at most `budget` cells, without reading the rest.
+  [[nodiscard]] const veyra::map::MapSnapshot& display_snapshot(std::size_t budget) {
+    if (open_) throw std::invalid_argument("cannot read cells of an open frame");
+    if (result_.snapshot.leaves_collected) return result_.snapshot;
+    map_->recent_into(display_snapshot_, budget);
+    return display_snapshot_;
+  }
   void set_digest(std::string digest) { result_.digest = std::move(digest); }
   [[nodiscard]] std::uint64_t frame_count() const noexcept { return result_.input_frames; }
   [[nodiscard]] bool frame_open() const noexcept { return open_; }
@@ -2063,11 +2098,15 @@ class PersistentEngineSession {
       result_.clearing.reset();
     }
     const auto snapshot_started = Clock::now();
-    // The live session snapshots every frame into the snapshot it already
-    // owns, so steady-state frames refill existing leaf storage rather than
-    // allocating (and leaving behind) a new array the size of the map.
+    // Ordering and copying every leaf costs more than updating the map, so a
+    // frame collects leaves only for the governor, which ranks them. Readers
+    // of cells call result_with_leaves(), which refills the same storage.
     auto& snapshot = result_.snapshot;
-    map_->snapshot_into(snapshot);
+    if (map_->has_governor() || options_.include_leaf_details) {
+      map_->snapshot_into(snapshot);
+    } else {
+      map_->summary_into(snapshot);
+    }
     if (map_->apply_governor(
         snapshot,
         static_cast<double>((parse_duration_ + window_duration_ + update_duration_).count()) /
@@ -2160,6 +2199,7 @@ class PersistentEngineSession {
   std::unique_ptr<MapPolicyAdapter> map_;
   std::unique_ptr<veyra::metrics::MetricsCollector> metrics_;
   Result result_;
+  veyra::map::MapSnapshot display_snapshot_;  // reused storage
   bool open_ = false;
   // Protocol version negotiated at the VEYRA_ENGINE handshake. V2 records
   // carry no height above ground, so their points reach the map with the NaN
@@ -2251,7 +2291,7 @@ int run_binary(const Options& options) {
       session.result().frame_metrics.empty()) {
     throw std::invalid_argument("incomplete, empty, or fully warmed-up binary stream");
   }
-  std::cout << render(session.result());
+  std::cout << render(session.result_with_leaves());
   return 0;
 }
 
@@ -2313,13 +2353,19 @@ inline std::size_t run_end(const std::vector<Item>& items, std::size_t begin, st
 }
 }  // namespace display_fold
 
+// Cells in the map, including any a budgeted snapshot left uncollected.
+std::size_t display_total(const veyra::map::MapSnapshot& snapshot) {
+  return snapshot.leaves_collected ? snapshot.leaves.size() : snapshot.active_leaf_count;
+}
+
 DisplayCells select_display_cells(const veyra::map::MapSnapshot& snapshot, std::size_t budget,
                                   std::array<double, 2> center) {
   using namespace display_fold;
   DisplayCells out;
+  // `leaves` may already be limited to the scans this budget can show.
   const std::size_t total = snapshot.leaves.size();
   out.cells.reserve(std::min(total, budget));
-  if (total <= budget) {
+  if (total <= budget && snapshot.leaves_collected) {
     for (const auto& leaf : snapshot.leaves) out.cells.push_back(&leaf);
     return out;
   }
@@ -2556,7 +2602,7 @@ void write_cells_binary(std::ostream& out, const veyra::map::MapSnapshot& snapsh
     }
   }
   out << "{\"status\":\"available\",\"cell_count\":" << selected.size()
-      << ",\"total_leaves\":" << snapshot.leaves.size() << ",\"selection\":\"" << display.selection
+      << ",\"total_leaves\":" << display_total(snapshot) << ",\"selection\":\"" << display.selection
       << "\",\"native_radius_m\":" << (std::isfinite(display.native_radius_m) ? display.native_radius_m : 0.0)
       << ",\"recent_scans\":" << display.recent_scans
       << ",\"binary_bytes\":" << rows.size()
@@ -2567,7 +2613,7 @@ void write_cells_binary(std::ostream& out, const veyra::map::MapSnapshot& snapsh
 std::string render_cells(const veyra::map::MapSnapshot& snapshot, std::size_t budget,
                          const veyra::policy::UtilityConfig& config,
                          std::array<double, 2> center = {}) {
-  const std::size_t total = snapshot.leaves.size();
+  const std::size_t total = display_total(snapshot);
   const auto display = select_display_cells(snapshot, budget, center);
   const auto& selected = display.cells;
   const std::size_t shown = selected.size();
@@ -2697,7 +2743,7 @@ int run_engine(const Options& options) {
         continue;
       }
       if (line == "S") {
-        std::string report = render(session.result());
+        std::string report = render(session.result_with_leaves());
         report.insert(1, "\"status\":\"available\",");
         std::cout << report << std::flush;
         continue;
@@ -2751,7 +2797,7 @@ int run_engine(const Options& options) {
         const std::array<double, 2> center =
             input ? std::array<double, 2>{input->pose_translation[0], input->pose_translation[1]}
                   : std::array<double, 2>{};
-        write_cells_binary(std::cout, session.result().snapshot, static_cast<std::size_t>(budget),
+        write_cells_binary(std::cout, session.display_snapshot(budget), static_cast<std::size_t>(budget),
                            session.display_utility(), center, line.rfind("ML ", 0) == 0);
         std::cout << std::flush;
         continue;
@@ -2772,7 +2818,7 @@ int run_engine(const Options& options) {
         const std::array<double, 2> center =
             input ? std::array<double, 2>{input->pose_translation[0], input->pose_translation[1]}
                   : std::array<double, 2>{};
-        std::cout << render_cells(session.result().snapshot, budget, session.display_utility(),
+        std::cout << render_cells(session.display_snapshot(budget), budget, session.display_utility(),
                                   center)
                   << '\n'
                   << std::flush;

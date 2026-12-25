@@ -6,8 +6,8 @@ export const classNames=['Unknown','Car','Bicycle','Motorcycle','Truck','Other v
 export const datasetFormats=[['generic','Generic manifest'],['semanticposs','SemanticPOSS'],['semantickitti','SemanticKITTI'],['rellis3d','RELLIS-3D']] as const;
 export interface DashboardEvent {time:number;message:string;kind:string}
 export function defaultSessionConfig():Json{return defaultRuntimeConfig();}
-// Motion is hidden until temporal evidence is validated; flip to re-enable.
-export const MOTION_FEATURE_ENABLED=false;
+// Shows the motion layer and its inspector row. Datasets without poses and timestamps still report it as unavailable.
+export const MOTION_FEATURE_ENABLED=true;
 export function evidenceAvailable(value:unknown){return typeof value==='string'&&value.length>0&&!['unavailable','disabled','skipped','invalid'].includes(value);}
 export function profileConfig(current:Json,name:string):Json{
  if(name==='LowResource'){const low=defaultRuntimeConfig();return {...current,preset:name,map:{...current.map,...low.map,policy:current.map?.policy??low.map.policy},playback:{...current.playback,...low.playback},visualization:low.visualization};}
@@ -62,7 +62,7 @@ export function semanticDisplay(provider:unknown,model:unknown,execution:unknown
  const text=(value:unknown)=>typeof value==='string'&&value&&value!=='unavailable'?String(value).replaceAll('_',' '):'Unavailable';
  const norm=(value:unknown)=>typeof value==='string'&&value?value.toLowerCase().replaceAll(' ','_').replaceAll('-','_'):'';
  const shortModel=(value:unknown)=>{if(typeof value!=='string'||!value||value==='unavailable')return 'Unavailable';const base=String(value).split(/[/\\]/).pop()??String(value);return base||'Unavailable';};
- const prettyProvider=(value:unknown)=>{const n=norm(value);if(n==='cenet')return 'CENet';if(n==='salsanext')return 'SalsaNext';return text(value);};
+ const prettyProvider=(value:unknown)=>{const n=norm(value);if(n==='cenet')return 'CENet';if(n==='salsanext')return 'SalsaNext';if(n==='waffleiron')return 'WaffleIron';return text(value);};
  const fallbackReason=typeof extra?.fallbackReason==='string'&&extra.fallbackReason?extra.fallbackReason:null;
  const requestedRaw=extra?.requested??null;
  const requestedNorm=norm(requestedRaw);
@@ -243,7 +243,8 @@ export function motionLabel(probability:unknown):string{
  if(typeof probability!=='number'||!Number.isFinite(probability))return 'Unavailable';
  if(probability>=0.5)return 'MOVING';
  if(probability>0)return 'POSSIBLY MOVING';
- return 'STATIC';
+ // Zero covers both an observed-static object and one that was never tracked.
+ return 'NO MOTION SEEN';
 }
 export interface InspectorRow{key:string;label:string;value:string;hint:string}
 export function inspectorRows(cell:Json):InspectorRow[]{
@@ -283,7 +284,7 @@ export function datasetCapabilities(catalog:Json|null,sequenceId:string){
   frames:seq.frames??null,labels:typeof labels==='number'?labels:null,
   poses:seq.poses??null,timestamps:seq.timestamps??null,
   semantic:typeof labels==='number'&&labels>0?'available':'unavailable',
-  motion:seq.timestamps===true||(typeof seq.timestamps==='number'&&seq.timestamps>0)?'available':'unavailable — no dataset timestamps',
+  motion:seq.poses===false?'unavailable — no dataset poses':seq.timestamps===true||(typeof seq.timestamps==='number'&&seq.timestamps>0)?'available':'unavailable — no dataset timestamps',
  };
 }
 export function sessionPhase(catalog:Json|null,status:Json,awaiting:boolean):string{

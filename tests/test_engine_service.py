@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from runtime.config import validate_config
 from viewer.runtime import PersistentMapEngine
@@ -81,6 +82,27 @@ class EngineServiceTests(unittest.TestCase):
                 self.assertIn("near_field_radius_m", descriptor)
             finally:
                 engine.close()
+
+    def test_cells_are_read_on_demand_and_unchecked_invariant_is_null(self):
+        import numpy as np
+
+        from tests.test_layered_end_to_end import _frame
+
+        frame = _frame(
+            np.array([[x, 0.01, 0.0] for x in (0.5, 1.5, 2.5)], dtype=np.float32),
+            np.ones(3, dtype=bool),
+            np.zeros(3, dtype=np.float32),
+        )
+        engine = PersistentMapEngine(self.binary, policy="distance_lod")
+        try:
+            snapshot = engine.process_frame(frame)["snapshot"]
+            # Nobody read the leaves, so exclusivity was not checked this frame.
+            self.assertIsNone(snapshot["invariant_no_parent_descendant_overlap"])
+            cells = engine.map_cells_binary(budget=1)
+            self.assertEqual(cells["cell_count"], 1)
+            self.assertEqual(cells["total_leaves"], 3)
+        finally:
+            engine.close()
 
     def test_sampled_physical_layers_keep_the_same_cell_order(self):
         import numpy as np
@@ -367,7 +389,14 @@ class ClearingConfigTests(unittest.TestCase):
                 session.close()
                 runtime.close()
 
-    def test_explicit_opt_in_survives_normalization_and_bad_types_are_rejected(self):
+    def test_clearing_traces_beams_from_the_lidar_pose(self):
+        engine = PersistentMapEngine(__file__, clear_free_space=True)
+        with mock.patch("viewer.runtime.subprocess.Popen", side_effect=OSError) as run:
+            engine._start()
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--sensor-height") + 1], "0")
+
+    def test_clearing_defaults_on_and_bad_types_are_rejected(self):
         base = {"dataset": "generic", "dataset_root": "/tmp", "sequence": "00"}
         for enabled in (False, True):
             config = validate_config(
@@ -376,7 +405,7 @@ class ClearingConfigTests(unittest.TestCase):
                 check_paths=False,
             )
             self.assertIs(config["map"]["clear_free_space"], enabled)
-        self.assertFalse(
+        self.assertTrue(
             validate_config(base, Path.cwd(), check_paths=False)["map"][
                 "clear_free_space"
             ]

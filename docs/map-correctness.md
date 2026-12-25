@@ -91,7 +91,13 @@ and overhead. The pooled summary is derived from these layers.
     beam's own elevation, using that beam's crossing range
     (`d / cos φ`), never a single range for the whole column. A beam
     that passes over or under the extent reports
-    `ClearingOutcome::SparedByElevation` and changes nothing.
+    `ClearingOutcome::SparedByElevation` and changes nothing. Beams start at
+    the LiDAR: dataset adapters supply the LiDAR's own pose, so the runtime
+    passes `--sensor-height 0`. The product enables clearing
+    (`map.clear_free_space`); benchmarks leave it off. After 40 PandaSet frames
+    it had freed 36% / 21% / 11% (011 / 021 / 039) of the obstacle cells that
+    moving objects left at least a second earlier, and at most 0.2% of building
+    cells. The remainder was never crossed by a measured beam and stays occupied.
 
 Tests: `test_layered_terrain` (14 cases), `test_occupancy_uncertainty`
 (9 cases) and `test_depth_image_clearing` (8 cases) cover all nine, plus
@@ -113,6 +119,13 @@ the measured per-cell memory cost so it cannot drift silently.
     `leaves_ordered_by_id`, which `count_at_level` and
     `has_no_parent_descendant_overlap` use, while hand-built snapshots are
     scanned.
+18. **Cells are collected on demand** — `summary_into` fills every count, byte
+    and layer total without copying leaves; `recent_into` also collects the
+    newest whole scans that fit a display budget. Both set
+    `leaves_collected = false` unless every leaf is present, and the overlap
+    check then throws. The engine uses them unless a governor or
+    `--include-leaf-details` needs all cells, and reports
+    `invariant_no_parent_descendant_overlap: null` for a frame it did not check.
 
 `test_map_public_properties` checks ordered queries against full scans,
 detects injected overlaps and duplicates through both paths, and checks
