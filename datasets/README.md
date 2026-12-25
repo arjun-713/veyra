@@ -87,6 +87,9 @@ not guess a manifest from a native dataset directory.
 - Frame IDs: explicit, unique and deterministically sorted.
 - Pose: rigid 4×4 sensor-to-world matrix; timestamp: explicit seconds.
 - Missing labels: class 0 and confidence 0. Missing time/pose stays unavailable.
+- Optional `point_schema.self_return_radius_m`: horizontal radius around the
+  sensor that holds only returns from the carrying vehicle; they are dropped.
+  Without it they stay, and leave an obstacle trail along the driven path.
 
 Malformed records, unaligned labels, duplicate keys, non-finite values and
 invalid transforms fail closed. Range cropping precedes the pose transform.
@@ -103,7 +106,8 @@ for frame in ManifestDataset('/path/to/export').replay('sequence-01', max_range_
 PandaSet is an urban showcase source (Hesai + Scale AI, CC BY 4.0): Pandar64
 and forward PandarGT scans, GPS/IMU poses, 80 sweeps at 10 Hz per sequence,
 pointwise semantic labels for 76 of 103 sequences. Conversion feeds the generic
-adapter; select `generic` and `data/raw/pandaset/veyra` in the desktop.
+adapter; in the desktop choose `data/raw/pandaset`, whose format is detected.
+Manifests converted before `self_return_radius_m` existed need converting again.
 
 ```bash
 python -m datasets.pandaset.download --list-labelled
@@ -121,7 +125,10 @@ sequences 021/011/039. Provenance records
 `sensor_origin.source: estimated_from_beam_ring_sharpness`; override with
 `--origin-offset`. `PANDASET_LABELS` leaves unsupported classes such as smoke,
 reflection, scooters, animals and cones unknown. Selected showcase sequences:
-011 (Embarcadero), 021 (palm-lined boulevard), 039 (downtown).
+011 (Embarcadero), 021 (palm-lined boulevard), 039 (downtown). Use 090 and 097
+to evaluate the `waffleiron` network, which was trained on the other three; add
+`--parts lidar annotations/semseg annotations/cuboids meta` for the boxes that
+`scripts/measure_pandaset.py motion` needs.
 
 ## Metadata and validation
 

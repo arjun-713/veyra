@@ -14,7 +14,8 @@ so downstream static-map consumers only ever see confirmed rest.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -104,6 +105,9 @@ class _Track:
     missed_frames: int = 0
     motion_valid: bool = False
     confirmed: bool = True
+    # (timestamp, xy minimum, xy maximum) within the velocity window. Bounded
+    # by the window, and extents only: no points are retained.
+    extents: deque[tuple[float, np.ndarray, np.ndarray]] = field(default_factory=deque)
 
 
 class TemporalTracker:
@@ -119,6 +123,19 @@ class TemporalTracker:
     example ground-surface classes already consumed by the terrain branch).
     Excluded points keep aligned ``unknown`` evidence rows without asserting
     any motion verdict.
+
+    ``velocity_window_s`` selects how velocity is measured. ``0`` differences
+    centroids between consecutive scans, which suits clean, well-separated
+    observations only: on a real spinning LiDAR a parked car's centroid wanders
+    by centimetres per scan as its visible surface changes, and at 10 Hz every
+    5 cm reads as 0.5 m/s. A positive window instead compares the cluster's
+    extents across that many seconds and counts only displacement that *both*
+    opposite edges agree on. A moving object carries both edges along; a change
+    of viewpoint or occlusion moves one edge, and so measures as rest. Until
+    half the window has been observed the motion stays ``unknown``.
+
+    ``cluster_resolution_m`` optionally quantizes points before clustering,
+    which bounds the neighbour search on dense nearby objects.
     """
 
     def __init__(
@@ -132,6 +149,8 @@ class TemporalTracker:
         consistency_cosine: float = 0.5,
         consistency_ratio: float = 4.0,
         exclude_classes: tuple[int, ...] = (),
+        velocity_window_s: float = 0.0,
+        cluster_resolution_m: float = 0.0,
     ) -> None:
         thresholds = (
             cluster_tolerance_m,
@@ -140,6 +159,8 @@ class TemporalTracker:
             moving_speed_mps,
             consistency_cosine,
             consistency_ratio,
+            velocity_window_s,
+            cluster_resolution_m,
         )
         if not all(np.isfinite(value) for value in thresholds):
             raise ValueError("tracker thresholds must be finite")
@@ -153,6 +174,12 @@ class TemporalTracker:
             raise ValueError("consistency_cosine must lie in [-1, 1]")
         if consistency_ratio < 1.0:
             raise ValueError("consistency_ratio must be at least 1")
+        if velocity_window_s < 0:
+            raise ValueError("velocity_window_s must be non-negative")
+        if not 0 <= cluster_resolution_m < cluster_tolerance_m:
+            raise ValueError(
+                "cluster_resolution_m must be within [0, cluster_tolerance_m)"
+            )
         excluded = tuple(int(value) for value in exclude_classes)
         if any(value < 0 for value in excluded):
             raise ValueError("exclude_classes must contain non-negative class IDs")
@@ -166,6 +193,8 @@ class TemporalTracker:
         self.consistency_cosine = float(consistency_cosine)
         self.consistency_ratio = float(consistency_ratio)
         self.exclude_classes = excluded
+        self.velocity_window_s = float(velocity_window_s)
+        self.cluster_resolution_m = float(cluster_resolution_m)
         self._tracks: dict[int, _Track] = {}
         self._next_track_id = 0
         self._last_timestamp: float | None = None
@@ -252,8 +281,14 @@ class TemporalTracker:
         cluster_centroids = [world[indices].mean(axis=0)[:2] for indices in clusters]
         track_bucket_size = self.association_distance_m / np.sqrt(2.0)
         tracks_by_bucket: dict[tuple[int, int], list[_Track]] = {}
+        expected = {
+            track.track_id: self._expected_centroid(track, float(timestamp))
+            for track in self._tracks.values()
+        }
         for track in self._tracks.values():
-            bucket = np.floor(track.centroid / track_bucket_size).astype(np.int64)
+            bucket = np.floor(expected[track.track_id] / track_bucket_size).astype(
+                np.int64
+            )
             tracks_by_bucket.setdefault((int(bucket[0]), int(bucket[1])), []).append(
                 track
             )
@@ -281,18 +316,11 @@ class TemporalTracker:
             if candidate_tracks and cluster_ids:
                 from scipy.optimize import linear_sum_assignment
 
-                distances = np.asarray(
-                    [
-                        [
-                            np.linalg.norm(
-                                cluster_centroids[cluster_id] - track.centroid
-                            )
-                            for track in candidate_tracks
-                        ]
-                        for cluster_id in cluster_ids
-                    ],
-                    dtype=np.float64,
+                observed = np.asarray([cluster_centroids[i] for i in cluster_ids])
+                predicted = np.asarray(
+                    [expected[track.track_id] for track in candidate_tracks]
                 )
+                distances = np.linalg.norm(observed[:, None] - predicted[None], axis=2)
                 # Invalid edges remain available to the rectangular solver but
                 # are rejected below. The tiny deterministic tie-breaker keeps
                 # equal-distance assignments stable without changing the gate.
@@ -314,11 +342,16 @@ class TemporalTracker:
                 if candidate is not None:
                     dt = float(timestamp - candidate.last_timestamp)
                     motion_valid = dt > 0
-                    velocity = (
-                        (centroid - candidate.centroid) / dt
-                        if motion_valid
-                        else np.zeros(2)
-                    )
+                    if self.velocity_window_s > 0:
+                        motion_valid, velocity = self._windowed_velocity(
+                            candidate, world[indices, :2], float(timestamp)
+                        )
+                    else:
+                        velocity = (
+                            (centroid - candidate.centroid) / dt
+                            if motion_valid
+                            else np.zeros(2)
+                        )
                     if motion_valid and candidate.motion_valid:
                         confirmed = self._velocity_confirmed(
                             candidate.velocity_xy, velocity
@@ -344,6 +377,10 @@ class TemporalTracker:
                         np.zeros(2, dtype=np.float64),
                         float(timestamp),
                     )
+                    if self.velocity_window_s > 0:
+                        self._windowed_velocity(
+                            candidate, world[indices, :2], float(timestamp)
+                        )
                     self._next_track_id += 1
                     self._tracks[candidate.track_id] = candidate
                 assignments[id(indices)] = candidate
@@ -391,9 +428,11 @@ class TemporalTracker:
         clusters: list[np.ndarray] = []
         for label in sorted(np.unique(labels).tolist()):
             label_indices = np.flatnonzero(labels == label)
-            components = self._radius_components(
-                world[label_indices, :2], self.cluster_tolerance_m
-            )
+            planar = world[label_indices, :2]
+            if self.cluster_resolution_m > 0:
+                planar = np.round(planar / self.cluster_resolution_m)
+                planar *= self.cluster_resolution_m
+            components = self._radius_components(planar, self.cluster_tolerance_m)
             clusters.extend(label_indices[component] for component in components)
         return clusters
 
@@ -561,15 +600,44 @@ class TemporalTracker:
     def _expand_components(
         component_labels: np.ndarray, inverse: np.ndarray
     ) -> list[np.ndarray]:
-        groups: dict[int, list[int]] = {}
-        for local_index, unique_index in enumerate(inverse):
-            groups.setdefault(int(component_labels[unique_index]), []).append(
-                local_index
-            )
-        return [
-            np.asarray(members, dtype=np.intp)
-            for _, members in sorted(groups.items(), key=lambda item: item[1][0])
-        ]
+        point_labels = np.asarray(component_labels)[np.asarray(inverse).reshape(-1)]
+        if point_labels.size == 0:
+            return []
+        # A stable sort keeps members ascending inside each component, so the
+        # first member of a group is its smallest index.
+        order = np.argsort(point_labels, kind="stable").astype(np.intp, copy=False)
+        boundaries = np.flatnonzero(np.diff(point_labels[order])) + 1
+        return sorted(np.split(order, boundaries), key=lambda members: members[0])
+
+    def _expected_centroid(self, track: _Track, timestamp: float) -> np.ndarray:
+        """Where association should look for ``track`` in this scan."""
+        if self.velocity_window_s <= 0 or not track.motion_valid or not track.confirmed:
+            return track.centroid
+        return track.centroid + track.velocity_xy * (timestamp - track.last_timestamp)
+
+    def _windowed_velocity(
+        self, track: _Track, planar: np.ndarray, timestamp: float
+    ) -> tuple[bool, np.ndarray]:
+        """Velocity both opposite edges of the cluster agree on over the window."""
+        low, high = planar.min(axis=0), planar.max(axis=0)
+        history = track.extents
+        if history and timestamp <= history[-1][0]:
+            return False, np.zeros(2)
+        history.append((timestamp, low, high))
+        # The epsilon keeps a scan exactly one window old despite float stamps.
+        while timestamp - history[0][0] > self.velocity_window_s + 1e-6:
+            history.popleft()
+        first_time, first_low, first_high = history[0]
+        elapsed = timestamp - first_time
+        if elapsed <= 0 or elapsed + 1e-6 < self.velocity_window_s / 2:
+            return False, np.zeros(2)
+        low_shift, high_shift = low - first_low, high - first_high
+        agreed = np.where(
+            low_shift * high_shift > 0,
+            np.sign(low_shift) * np.minimum(np.abs(low_shift), np.abs(high_shift)),
+            0.0,
+        )
+        return True, agreed / elapsed
 
     def _regime(self, speed: float) -> int:
         """Quantize a speed into rest (0), slow (1), or fast (2) bands."""

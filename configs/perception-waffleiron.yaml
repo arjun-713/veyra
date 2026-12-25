@@ -1,0 +1,19 @@
+# Neural segmentation for PandaSet's Pandar64 (ScaLR+ WaffleIron, torch).
+#   pip install -r requirements-model.txt
+#   python -m scripts.fetch_semantic_model configs/waffleiron-model.json
+# Fails closed: there is no fallback to dataset labels.
+semantic:
+  mode: waffleiron
+  # auto: CUDA, then Apple MPS, then CPU. About 2.7 s per frame on an Apple M5
+  # GPU, so it is an offline model on that machine, not a real-time one.
+  device: auto
+ground:
+  enabled: true
+  parameter_overrides:
+    min_range: 0.0
+    max_range: 100.0
+terrain:
+  enabled: true
+temporal:
+  enabled: false
+required_stages: [semantic, ground, terrain]

@@ -15,7 +15,7 @@ from perception.ground import PatchworkPPGroundSegmenter, height_above_ground
 from perception.semantic import GroundTruthSemanticProvider, OnnxSemanticProvider
 from perception.semantic.salsanext import SalsaNextSemanticProvider
 from perception.temporal import TemporalTracker
-from perception.terrain import TerrainAnalyzer
+from perception.terrain import TerrainAnalyzer, mark_obstacles
 
 
 class PerceptionConfigurationError(ValueError):
@@ -107,10 +107,10 @@ class PerceptionPipeline:
             raise PerceptionConfigurationError("perception config must be a mapping")
         semantic_config = cls._config_section(config, "semantic")
         mode = semantic_config.get("mode")
-        if mode not in {"ground_truth", "salsanext", "onnx", "cenet"}:
+        if mode not in {"ground_truth", "salsanext", "onnx", "cenet", "waffleiron"}:
             raise PerceptionConfigurationError(
                 "semantic.mode must be explicitly configured as ground_truth, "
-                "salsanext, onnx, or cenet"
+                "salsanext, onnx, cenet, or waffleiron"
             )
         semantic_requested_mode = str(mode)
         semantic_fallback_reason: str | None = None
@@ -163,6 +163,10 @@ class PerceptionPipeline:
                 checkpoint_path = getattr(semantic_provider, "checkpoint_path", None)
                 if checkpoint_path is not None:
                     semantic_model_identity = str(checkpoint_path)
+        elif mode == "waffleiron":
+            semantic_provider = cls._waffleiron_provider(semantic_config)
+            semantic_required_datasets = semantic_provider.supported_datasets
+            semantic_model_identity = str(semantic_provider.checkpoint_path)
         else:
             raise PerceptionConfigurationError(f"unsupported semantic mode: {mode}")
 
@@ -209,6 +213,39 @@ class PerceptionPipeline:
             semantic_model_identity=semantic_model_identity,
             semantic_required_datasets=semantic_required_datasets,
         )
+
+    @staticmethod
+    def _waffleiron_provider(semantic_config: dict[str, Any]) -> Any:
+        """Build the PandaSet network; never substitutes ground truth.
+
+        Without a configured checkpoint, use the one that
+        ``scripts/fetch_semantic_model.py`` installs in the repository or in
+        the user's cache (the only writable place for a packaged app).
+        """
+        from perception.semantic.waffleiron import WaffleIronSemanticProvider
+
+        configured = semantic_config.get("checkpoint")
+        if configured is not None and not isinstance(configured, str):
+            raise PerceptionConfigurationError("waffleiron checkpoint must be a path")
+        if configured:
+            path = Path(configured).expanduser()
+        else:
+            name = "scalr-plus-panda64/ckpt_last.pth"
+            installed = Path(__file__).resolve().parents[1] / "data/cache/models" / name
+            cached = Path.home() / ".cache/veyra/models" / name
+            path = installed if installed.is_file() else cached
+        if not path.is_file():
+            raise PerceptionConfigurationError(
+                f"the neural segmentation model is not installed: {path} is missing. "
+                "Download it with: python -m scripts.fetch_semantic_model "
+                "configs/waffleiron-model.json"
+            )
+        try:
+            return WaffleIronSemanticProvider(
+                path, device=semantic_config.get("device", "auto")
+            )
+        except ValueError as error:
+            raise PerceptionConfigurationError(str(error)) from error
 
     #: Environment override for the CENet checkpoint; wins over config.
     CENET_CHECKPOINT_ENV_VAR = "VEYRA_CENET_CHECKPOINT"
@@ -443,6 +480,21 @@ class PerceptionPipeline:
                 "temporal stage unavailable: requires dataset timestamp and world coordinates"
             )
         timings["temporal"] = (perf_counter() - stage_started) * 1000
+        # Runs after the temporal stage because objects in motion are exempt.
+        stage_started = perf_counter()
+        if (
+            terrain is not None
+            and hag is not None
+            and isinstance(self.terrain_analyzer, TerrainAnalyzer)
+        ):
+            terrain = mark_obstacles(
+                terrain,
+                ground.mask,
+                hag,
+                max_step=self.terrain_analyzer.max_step,
+                moving=motion.state == "moving" if motion is not None else None,
+            )
+        timings["terrain"] += (perf_counter() - stage_started) * 1000
         statuses = {
             "semantic": semantic.mode,
             "ground": ground_status,
