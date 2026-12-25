@@ -98,10 +98,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Builds covers macOS: GitHub often has no Mac free, which would fail Tests.
         include:
           - {name: Linux, os: ubuntu-24.04}
           - {name: Windows, os: windows-2025}
-          - {name: macOS, os: macos-15}
     defaults:
       run:
         shell: bash
