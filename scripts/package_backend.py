@@ -271,6 +271,7 @@ def _macho_dependencies(path: Path) -> tuple[str | None, list[str]]:
             if line.strip()
             and not line.rstrip().endswith(":")
             and "is not an object file" not in line.lower()
+            and "is an llvm bit-code file" not in line.lower()
         ]
 
     identity = entries("-D")

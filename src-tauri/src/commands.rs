@@ -185,6 +185,7 @@ fn validated_dataset_root(root: &str) -> Result<PathBuf, String> {
         return Err("dataset root must be an existing directory".to_owned());
     }
     path.canonicalize()
+        .map(crate::plain_path)
         .map_err(|error| format!("cannot resolve dataset directory: {error}"))
 }
 

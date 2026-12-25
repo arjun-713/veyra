@@ -14,8 +14,8 @@ jobs:
   build:
     name: Tauri ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # CI-hardening: bound hosted-runner spend. No retention-days here by
-    # design — this job uploads no artifacts.
+    # CI-hardening: bound hosted-runner spend. The only artifact is one
+    # screenshot, kept for a week.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -60,8 +60,8 @@ jobs:
             py="$RUNNER_TEMP/veyra-python/bin/python3"
           fi
           "$py" -m pip install --disable-pip-version-check -r requirements.txt
-          # The Rust tests start the real runtime, so they need these packages too.
-          echo "VEYRA_PYTHON=$py" >> "$GITHUB_ENV"
+          # The Rust tests start the real runtime, so later steps need this Python.
+          dirname "$py" >> "$GITHUB_PATH"
           python scripts/stage_tauri_backend.py \
             --repo . \
             --output src-tauri/resources/backend \
@@ -72,7 +72,7 @@ jobs:
       - name: Open, build and play a recording on localhost
         shell: bash
         run: |
-          "$VEYRA_PYTHON" -m unittest tests.test_web_server -v
+          python -m unittest tests.test_web_server -v
       - name: Frontend checks
         working-directory: apps/desktop
         run: |
@@ -85,7 +85,51 @@ jobs:
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
           cargo test --manifest-path src-tauri/Cargo.toml
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
-      - name: Build Tauri application without packaging
+      - name: Build the app
+        shell: bash
         env:
           CARGO_HOME: ${{ runner.temp }}/cargo-home
-        run: apps/desktop/node_modules/.bin/tauri build --config src-tauri/tauri.conf.json --no-bundle
+        run: |
+          bundle=--no-bundle
+          if [[ "${{ matrix.platform }}" == "darwin" ]]; then bundle=--bundles=app; fi
+          apps/desktop/node_modules/.bin/tauri build --config src-tauri/tauri.conf.json "$bundle"
+      - name: Launch the app and build a map with it
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=src-tauri/target/release
+          case "${{ matrix.platform }}" in
+            darwin)
+              python scripts/smoke_desktop_app.py \
+                "$release/bundle/macos/Veyra.app/Contents/MacOS/veyra" "$release/veyra-cli"
+              ;;
+            linux)
+              test -f "$release/resources/backend/manifest.json"
+              xvfb-run --auto-servernum python scripts/smoke_desktop_app.py \
+                "$release/veyra" "$release/veyra-cli"
+              ;;
+            win32)
+              test -f "$release/resources/backend/manifest.json"
+              python -u scripts/smoke_desktop_app.py \
+                "$release/veyra.exe" "$release/veyra-cli.exe" --linger 20 > smoke.txt 2>&1 &
+              smoke=$!
+              while kill -0 "$smoke" 2>/dev/null && ! grep -q "built a map" smoke.txt; do sleep 1; done
+              powershell -NoProfile -Command '
+                Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+                $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+                $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+                [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+                $image.Save("$PWD\windows-app.png")' || true
+              result=0; wait "$smoke" || result=$?
+              cat smoke.txt
+              exit "$result"
+              ;;
+          esac
+      - name: Keep a picture of the Windows app
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-app
+          path: windows-app.png
+          if-no-files-found: ignore
+          retention-days: 7

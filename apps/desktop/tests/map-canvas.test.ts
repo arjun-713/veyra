@@ -63,7 +63,7 @@ after(async()=>{
  socket?.close();
  if(browser&&!browser.killed){const exited=new Promise(resolve=>browser.once('exit',resolve));browser.kill();await exited;}
  await server?.close();
- if(profile)rmSync(profile,{recursive:true,force:true});
+ if(profile)rmSync(profile,{recursive:true,force:true,maxRetries:20,retryDelay:100});
 });
 
 const mouse=(type:string,[x,y]:number[],buttons=1)=>command('Input.dispatchMouseEvent',{type,x,y,button:'left',buttons,clickCount:1});

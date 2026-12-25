@@ -75,6 +75,7 @@ class PackageBackendTests(unittest.TestCase):
         output = (
             "/tmp/python:\n"
             "/tmp/python (architecture arm64): is not an object file\n"
+            "/tmp/python (architecture arm64): is an LLVM bit-code file\n"
             "/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
         )
         with patch(

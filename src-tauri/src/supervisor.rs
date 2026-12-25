@@ -111,6 +111,12 @@ impl RuntimeSupervisor {
             command.env("PYTHONPATH", &self.repo);
             command.env("PYTHONDONTWRITEBYTECODE", "1");
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         let mut child = command.spawn().map_err(|error| {
             SupervisorError::Process(format!("failed to start {}: {error}", python.display()))
         })?;
@@ -551,7 +557,11 @@ mod tests {
     fn prefers_the_packaged_python_runtime() {
         let root =
             std::env::temp_dir().join(format!("veyra-supervisor-test-{}", std::process::id()));
-        let executable = root.join("python/bin/python3");
+        let executable = root.join(if cfg!(windows) {
+            "python/python.exe"
+        } else {
+            "python/bin/python3"
+        });
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::write(&executable, b"python").unwrap();
 
