@@ -1,0 +1,199 @@
+# Can people install and run it? Makes every installer, starts the built app and
+# maps a small recording with it. Pull requests stop there, with the installers
+# attached to the run. Main and version tags also publish a GitHub Release.
+name: Builds
+
+on:
+  pull_request:
+    paths-ignore: ["**/*.md", "docs/**", "landing-page/**"]
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**/*.md", "docs/**", "landing-page/**"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Publish a release with this version (leave empty to only build)
+        required: false
+        type: string
+      prerelease:
+        description: Mark that release as a prerelease
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# A new push replaces a pull request's build, but never interrupts a release.
+concurrency:
+  group: builds-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.release.outcome == 'success' }}
+      version: ${{ steps.release.outputs.version || steps.current.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        name: Read the version in the repository
+        run: echo "version=$(jq -r .version src-tauri/tauri.conf.json)" >> "$GITHUB_OUTPUT"
+      - id: release
+        name: Choose the release version
+        if: github.event_name == 'push' || inputs.version != ''
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_PRERELEASE: ${{ inputs.prerelease }}
+        run: python3 scripts/prepare_tauri_release.py
+
+  app:
+    name: ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Windows, os: windows-2025, platform: win32, arch: x64, python: "3.12", bundles: nsis}
+          - {name: macOS (Apple silicon), os: macos-15, platform: darwin, arch: arm64, python: "3.13", bundles: dmg}
+          - {name: macOS (Intel), os: macos-15-intel, platform: darwin, arch: x64, python: "3.13", bundles: dmg}
+          - {name: Linux, os: ubuntu-24.04, platform: linux, arch: x64, python: "3.13", bundles: "deb,rpm,appimage"}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      RELEASE: src-tauri/target/release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm xvfb
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          npm --prefix apps/desktop ci
+      - name: Set the version
+        run: python scripts/prepare_tauri_release.py --stamp "$VERSION"
+      - name: Build the mapping engine
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --config Release --parallel
+      - name: Bundle the engine with its own Python
+        run: |
+          python -m venv --copies "$RUNNER_TEMP/python"
+          if [ "$RUNNER_OS" = Windows ]; then
+            bundled="$RUNNER_TEMP/python/Scripts/python.exe"
+            mapper=build/apps/runtime/Release/veyra_runtime.exe
+            benchmark=build/apps/benchmark/Release/veyra_benchmark.exe
+          else
+            bundled="$RUNNER_TEMP/python/bin/python3"
+            mapper=build/apps/runtime/veyra_runtime
+            benchmark=build/apps/benchmark/veyra_benchmark
+          fi
+          "$bundled" -m pip install -r requirements.txt
+          python scripts/stage_tauri_backend.py --repo . --mapper "$mapper" --benchmark "$benchmark" \
+            --python-runtime "$RUNNER_TEMP/python" --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+          python scripts/smoke_tauri_backend.py src-tauri/resources/backend
+      - name: Build the installers
+        env:
+          CI: "true"
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Tauri's own disk image step stalls on Intel runners.
+            npm --prefix apps/desktop run tauri:build -- --bundles app
+            arch=${{ matrix.arch == 'arm64' && 'aarch64' || 'x64' }}
+            python scripts/package_macos_dmg.py "$RELEASE/bundle/macos/Veyra.app" \
+              "$RELEASE/bundle/dmg/Veyra_${VERSION}_${arch}.dmg"
+          else
+            npm --prefix apps/desktop run tauri:build -- --bundles "${{ matrix.bundles }}"
+          fi
+          python scripts/stage_tauri_release_assets.py "$RELEASE/bundle" "$RUNNER_TEMP/installers" \
+            --bundles "${{ matrix.bundles }}"
+      - name: Start the app and make a map with it
+        run: |
+          smoke=scripts/smoke_desktop_app.py
+          if [ "$RUNNER_OS" = macOS ]; then
+            python $smoke "$RELEASE/bundle/macos/Veyra.app/Contents/MacOS/veyra" "$RELEASE/veyra-cli"
+            exit
+          fi
+          # Installers carry the engine; the bare program needs it alongside.
+          mkdir -p "$RELEASE/resources"
+          [ -d "$RELEASE/resources/backend" ] || cp -R src-tauri/resources/backend "$RELEASE/resources/backend"
+          if [ "$RUNNER_OS" = Windows ]; then
+            python $smoke "$RELEASE/veyra.exe" "$RELEASE/veyra-cli.exe"
+          else
+            xvfb-run --auto-servernum python $smoke "$RELEASE/veyra" "$RELEASE/veyra-cli"
+          fi
+      - name: Make and play a map on localhost
+        run: python -m unittest tests.test_web_server
+      - name: Attach the installers to this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: veyra-tauri-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/installers/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish release
+    needs: [version, app]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          pattern: veyra-tauri-*
+      - name: Collect installers and checksums
+        run: |
+          python3 scripts/build_tauri_release_manifest.py installers --version "$VERSION" --output assets --require-complete
+          python3 scripts/release_checksums.py assets
+      - name: Publish
+        run: |
+          cat > notes.md <<NOTES
+          Veyra installers for Windows, macOS and Linux, built from $GITHUB_SHA.
+
+          Recordings and network weights are not included. Check downloads against SHA256SUMS.
+          Windows builds are unsigned and macOS builds are not notarized, so the system may warn on first start.
+          NOTES
+          # Refuse to touch a published release, or a draft from another commit.
+          if state=$(gh release view "$TAG" --json isDraft,targetCommitish --jq '"\(.isDraft) \(.targetCommitish)"' 2>/dev/null); then
+            [ "$state" = "true $GITHUB_SHA" ] || { echo "::error::$TAG already exists"; exit 1; }
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Veyra $TAG" --notes-file notes.md
+          fi
+          gh release upload "$TAG" --clobber assets/*
+          latest=true
+          if [ "$PRERELEASE" = true ]; then latest=false; fi
+          # Downloads appear only once every file is uploaded.
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest" --notes-file notes.md

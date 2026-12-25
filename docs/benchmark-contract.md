@@ -222,10 +222,7 @@ benchmarks/run_local.sh --dataset generic --dataset-root /path/to/dataset \
   ablation_distance,ablation_geometry,ablation_semantics,ablation_motion,utility_lod
 ```
 
-The SemanticPOSS benchmark workflow is manual (`workflow_dispatch`); its
-policy input selects the four public policies or a larger ablation matrix.
-See [benchmark commands](../benchmarks/README.md). A dormant schedule expression
-inside a workflow is not a configured schedule.
+Benchmarks run locally, not on GitHub. See [benchmark commands](../benchmarks/README.md).
 
 ## Measured high-resolution 3D baseline (reference leg)
 

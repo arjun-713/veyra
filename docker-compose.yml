@@ -23,7 +23,7 @@ x-veyra-image: &veyra-image
   init: true
 
 services:
-  # C++ invariant tests with the same exclusions as .github/workflows/ci.yml,
+  # C++ invariant tests with the same exclusions as .github/workflows/tests.yml,
   # then the Python suites. No data mount, like CI: data-dependent tests skip.
   test:
     <<: *veyra-image

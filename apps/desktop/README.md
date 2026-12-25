@@ -90,7 +90,7 @@ Data/engine acceptance remains in the root runtime test suite.
 ## Packaging
 
 Tauri builds the Linux deb/rpm/AppImage, Windows NSIS, and macOS DMG bundles
-(see `src-tauri/tauri.conf.json` and `.github/workflows/release-tauri.yml`).
+(see `src-tauri/tauri.conf.json` and `.github/workflows/builds.yml`).
 Run `npm run tauri:build` on the target OS. A release package must stage a
 backend directory with `scripts/stage_tauri_backend.py` (built on
 `scripts/package_backend.py`).
@@ -127,21 +127,22 @@ Normal shutdown asks the runtime to close its mapper and then closes stdin.
 The supervisor escalates to killing/reaping the Python child after a bounded
 wait. Forced whole-process-tree cleanup on every OS is not claimed verified.
 
-`.github/workflows/release-tauri.yml` builds the Tauri bundles on their native
-runners, stages the backend, runs product checks, creates an aggregate
-`release-manifest.json` and `SHA256SUMS`, and publishes installers to a GitHub
-Release. Signing/notarization is separate from a successful build or publish;
+`.github/workflows/builds.yml` makes the installers for Windows, macOS (Apple
+silicon and Intel) and Linux on their own systems, starts the built app, and maps
+a small recording with it. Pull requests keep the installers for 14 days on the
+run page. Signing/notarization is separate from a successful build or publish;
 do not describe a bundle as signed unless release provenance verifies it.
 
 ### Automatic releases
 
-Every push to `main` starts the native release workflow. Its run number provides
-the automatic patch increment: with a checked-in version of `0.1.0`, workflow
-run 12 builds `0.1.12` and publishes tag `v0.1.12`. Retries retain the same
-version; skipped/failed runs can leave version gaps. Keep the checked-in version
-as the release-series baseline, rather than stamping it back into Git after
-each build. Explicit `v*` tags and manual versions remain supported; semantic
-prerelease versions do not become the stable download.
+A push to `main` that changes more than documentation also publishes a GitHub
+Release, once all four builds succeed. The number of the Builds run is the patch
+version: with a checked-in version of `0.2.0`, run 12 publishes `v0.2.12`. Runs
+that publish nothing leave gaps. Keep the checked-in version as the start of the
+series rather than stamping it back into Git. A pushed `v*` tag publishes that
+exact version, and so does starting Builds by hand with a version; starting it
+without one only builds. Semantic prerelease versions do not become the stable
+download.
 
 The version is stamped before staging so the backend manifest and installer
 agree. Each native job verifies a relocated bundled Python runtime, its

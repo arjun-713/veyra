@@ -61,3 +61,9 @@ hooks; the browser-backed map-canvas suite remains separate.
 ## Protect `main` (repo Settings → Branches)
 
 Require: PR before merging, 1 approval, no force-push, stale-review dismissal on.
+
+## Checks on GitHub
+
+- **Tests** runs the C++, Python, interface and Rust tests on every pull request.
+- **Builds** makes the installers for each system, starts the built app and maps a
+  small recording with it. On `main` and `v*` tags it also publishes a release.

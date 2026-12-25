@@ -647,7 +647,7 @@ step_desktop() {
     done
     shopt -u nullglob
 
-    local build_cmd="cd apps/desktop && npm run tauri:build   # full installer bundles are built by .github/workflows/release-tauri.yml CI"
+    local build_cmd="cd apps/desktop && npm run tauri:build   # full installer bundles are built by .github/workflows/builds.yml"
     if [ "${have_bundle}" != "1" ]; then
       record_check "desktop.launch" "SKIP" "no packaged bundle under ${bundle_dir}; build with: ${build_cmd}"
       log "SKIP: no bundle exists. To produce one: ${build_cmd}"

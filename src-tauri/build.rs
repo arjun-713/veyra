@@ -6,7 +6,7 @@ fn main() {
 /// A bundle built without a staged backend ships an unrunnable application:
 /// the resource directory contains only the `.gitkeep` placeholder, so the
 /// packaged app can never start a real backend session. Staging is a release
-/// step (`scripts/stage_tauri_backend.py`, wired in `release-tauri.yml`);
+/// step (`scripts/stage_tauri_backend.py`, wired in `builds.yml`);
 /// local `--no-bundle` smoke builds legitimately skip it, so this stays a
 /// loud warning rather than a hard error.
 fn warn_when_backend_resources_are_unstaged() {
